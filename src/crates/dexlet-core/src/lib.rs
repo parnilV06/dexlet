@@ -1,0 +1,27 @@
+//! Shared domain logic, visual tokens, persistence, activity tracking, timers,
+//! reminders, local IPC, and error types for Dexlet.
+
+pub mod db;
+pub mod error;
+pub mod ipc;
+pub mod models;
+pub mod palette;
+pub mod platform;
+pub mod pomodoro;
+pub mod reminders;
+pub mod tracker;
+
+pub use db::Storage;
+pub use error::{CoreError, CoreResult};
+pub use ipc::{
+    decode_message, encode_message, send_ipc_message, IpcMessage, IpcServer, DEFAULT_PIPE_NAME,
+    UI_PIPE_NAME,
+};
+pub use models::{
+    AppSettings, AppUsageSummary, DashboardTab, Note, PetProfile, PetReaction,
+    PomodoroSessionRecord, Reminder, TodoItem,
+};
+pub use platform::{default_platform_tracker, ActiveWindowInfo, PlatformTracker};
+pub use pomodoro::{PomodoroEngine, PomodoroEvent, PomodoroPhase};
+pub use reminders::ReminderScheduler;
+pub use tracker::{TrackerStatus, UsageTracker};

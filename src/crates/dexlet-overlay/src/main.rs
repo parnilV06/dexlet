@@ -1,0 +1,821 @@
+//! Resident `dexlet-overlay` process (Phase 3 — Chunk 3.2).
+//!
+//! Integrates the frameless transparent mascot overlay, live background engines,
+//! 6-segment radial action wheel, first-run onboarding prompt card, and native
+//! system tray icon.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod drag;
+mod hit_test;
+mod onboarding;
+mod pet;
+mod radial_wheel;
+mod render;
+mod tray;
+mod window;
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Local;
+use dexlet_core::{
+    default_platform_tracker, send_ipc_message, AppSettings, DashboardTab, IpcMessage, IpcServer,
+    PetReaction, PlatformTracker, PomodoroEngine, PomodoroPhase, ReminderScheduler, Storage,
+    UsageTracker, DEFAULT_PIPE_NAME,
+};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+use crate::drag::{DragController, ReleaseOutcome};
+use crate::hit_test::{is_inside_canvas_logical, screen_cursor_to_local_logical};
+use crate::onboarding::OnboardingState;
+use crate::pet::{PetContext, PetStateMachine};
+use crate::radial_wheel::{
+    RadialWheelState, WheelAction, WHEEL_CENTER_X, WHEEL_CENTER_Y, WHEEL_OUTER_RADIUS,
+};
+use crate::render::{OverlayRenderer, MASCOT_ANCHOR_X, MASCOT_ANCHOR_Y};
+use crate::tray::{open_or_focus_dashboard, OverlayTray, TrayAction};
+
+const ENGINE_TICK_INTERVAL: Duration = Duration::from_secs(1);
+const REMINDER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const HITTEST_POLL_INSIDE: Duration = Duration::from_millis(30);
+const HITTEST_POLL_OUTSIDE: Duration = Duration::from_millis(100);
+
+struct OverlayApp {
+    storage: Storage,
+    settings: AppSettings,
+    platform: Box<dyn PlatformTracker>,
+    usage_tracker: UsageTracker,
+    pomodoro: PomodoroEngine,
+    reminders: ReminderScheduler,
+    ipc_server: Option<IpcServer>,
+    tray: Option<OverlayTray>,
+    pet: PetStateMachine,
+    drag: DragController,
+    wheel: RadialWheelState,
+    onboarding: OnboardingState,
+    modifiers: ModifiersState,
+    window: Option<Arc<Window>>,
+    surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    renderer: Option<OverlayRenderer>,
+    last_hittest: bool,
+    last_cursor_local: (f64, f64),
+    is_hidden_fullscreen: bool,
+    next_engine_tick: Instant,
+    next_cursor_blink: Instant,
+    next_hittest_poll: Instant,
+    last_reminder_check: Instant,
+    continuous_active_secs: u64,
+    pet_ctx: PetContext,
+    synced_pomodoro_phase: Option<PomodoroPhase>,
+}
+
+impl OverlayApp {
+    fn new(storage: Storage) -> Self {
+        let now = Instant::now();
+        let settings = storage.load_app_settings().unwrap_or_default();
+        let needs_onboarding = storage.get_pet_profile().ok().flatten().is_none();
+        let ipc_server = IpcServer::start_default().ok();
+
+        Self {
+            storage,
+            settings,
+            platform: default_platform_tracker(),
+            usage_tracker: UsageTracker::new(),
+            pomodoro: PomodoroEngine::new(),
+            reminders: ReminderScheduler::new(),
+            ipc_server,
+            tray: OverlayTray::new(),
+            pet: PetStateMachine::new(now),
+            drag: DragController::new(),
+            wheel: RadialWheelState::default(),
+            onboarding: OnboardingState::new(needs_onboarding),
+            modifiers: ModifiersState::empty(),
+            window: None,
+            surface: None,
+            renderer: None,
+            last_hittest: true,
+            last_cursor_local: (0.0, 0.0),
+            is_hidden_fullscreen: false,
+            next_engine_tick: now + ENGINE_TICK_INTERVAL,
+            next_cursor_blink: now + CURSOR_BLINK_INTERVAL,
+            next_hittest_poll: now,
+            last_reminder_check: now,
+            continuous_active_secs: 0,
+            pet_ctx: PetContext::default(),
+            synced_pomodoro_phase: None,
+        }
+    }
+
+    fn saved_anchor(&self) -> Option<(i32, i32)> {
+        self.storage
+            .get_pet_profile()
+            .ok()
+            .flatten()
+            .map(|p| (p.anchor_x, p.anchor_y))
+    }
+
+    fn current_window_anchor(&self) -> (i32, i32) {
+        if let Some(window) = self.window.as_ref() {
+            if let Ok(outer) = window.outer_position() {
+                return (outer.x, outer.y);
+            }
+        }
+        (-1, -1)
+    }
+
+    fn render_frame(&mut self) {
+        if self.is_hidden_fullscreen {
+            return;
+        }
+        let (Some(window), Some(surface), Some(renderer)) = (
+            self.window.as_ref(),
+            self.surface.as_mut(),
+            self.renderer.as_mut(),
+        ) else {
+            return;
+        };
+
+        if !renderer.is_dirty() {
+            return;
+        }
+
+        let size = window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return;
+        };
+
+        if surface.resize(w, h).is_err() {
+            return;
+        }
+        renderer.resize(w.get(), h.get(), window.scale_factor());
+
+        if let Ok(mut buffer) = surface.buffer_mut() {
+            if renderer.render_if_dirty(&mut buffer) {
+                let _ = buffer.present();
+            }
+        }
+    }
+
+    fn sync_overlay_visuals(&mut self) {
+        let mut changed = false;
+        if let Some(renderer) = self.renderer.as_mut() {
+            changed |= renderer.set_wheel(self.wheel);
+            changed |= renderer.set_onboarding(self.onboarding.clone());
+        }
+        if changed {
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
+    }
+
+    fn set_hittest(&mut self, is_hit: bool) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if is_hit != self.last_hittest && window.set_cursor_hittest(is_hit).is_ok() {
+            self.last_hittest = is_hit;
+        }
+    }
+
+    fn should_hit_logical(&self, lx: f64, ly: f64, scale: f64) -> bool {
+        if self.drag.is_dragging() {
+            return true;
+        }
+        if self.onboarding.active && (20.0..=220.0).contains(&lx) && (44.0..=132.0).contains(&ly) {
+            return true;
+        }
+        if self.wheel.is_open {
+            let dx = lx - f64::from(WHEEL_CENTER_X);
+            let dy = ly - f64::from(WHEEL_CENTER_Y);
+            if dx.hypot(dy) <= f64::from(WHEEL_OUTER_RADIUS) + 4.0 {
+                return true;
+            }
+        }
+        self.renderer
+            .as_ref()
+            .is_some_and(|r| r.hit_mask().is_hit_forgiving(lx, ly, scale))
+    }
+
+    fn update_cursor_hittest(&mut self, phys_x: f64, phys_y: f64) {
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let is_hit = self.should_hit_logical(phys_x / s, phys_y / s, s);
+        self.set_hittest(is_hit);
+    }
+
+    /// Resolve window-local logical cursor coordinates using global Win32 cursor
+    /// polling so clicks immediately after `set_cursor_hittest(true)` never see
+    /// stale `(0.0, 0.0)` coordinates.
+    fn resolve_local_logical_cursor(&mut self) -> (f64, f64) {
+        if let (Some(window), Some(screen_pos)) =
+            (self.window.as_ref(), self.platform.cursor_position())
+        {
+            let scale = window.scale_factor();
+            if let Ok(origin) = window.inner_position() {
+                if let Some((lx, ly)) =
+                    screen_cursor_to_local_logical(screen_pos, (origin.x, origin.y), scale)
+                {
+                    self.last_cursor_local = (lx * scale, ly * scale);
+                    return (lx, ly);
+                }
+            }
+        }
+        self.logical_cursor()
+    }
+
+    /// Poll global screen cursor coordinates so `WS_EX_TRANSPARENT` can never
+    /// deadlock `WindowEvent::CursorMoved` when re-entering the mascot silhouette.
+    fn poll_global_hittest(&mut self) -> Duration {
+        if self.is_hidden_fullscreen {
+            return HITTEST_POLL_OUTSIDE;
+        }
+        let (Some(window), Some(screen_pos)) =
+            (self.window.as_ref(), self.platform.cursor_position())
+        else {
+            return HITTEST_POLL_OUTSIDE;
+        };
+        let scale = window.scale_factor();
+        let Ok(origin) = window.inner_position() else {
+            return HITTEST_POLL_OUTSIDE;
+        };
+        let Some((lx, ly)) =
+            screen_cursor_to_local_logical(screen_pos, (origin.x, origin.y), scale)
+        else {
+            return HITTEST_POLL_OUTSIDE;
+        };
+
+        let inside = is_inside_canvas_logical(lx, ly);
+        if inside {
+            self.last_cursor_local = (lx * scale, ly * scale);
+            let is_hit = self.should_hit_logical(lx, ly, scale);
+            self.set_hittest(is_hit);
+
+            if self.wheel.is_open && self.wheel.set_hovered(RadialWheelState::hit_test(lx, ly)) {
+                self.sync_overlay_visuals();
+            }
+            HITTEST_POLL_INSIDE
+        } else {
+            if !self.drag.is_dragging() {
+                self.set_hittest(false);
+                if self.wheel.is_open && self.wheel.set_hovered(None) {
+                    self.sync_overlay_visuals();
+                }
+            }
+            if self.drag.is_dragging() {
+                HITTEST_POLL_INSIDE
+            } else {
+                HITTEST_POLL_OUTSIDE
+            }
+        }
+    }
+
+    fn current_screen_cursor(&self) -> (i32, i32) {
+        if let Some(pos) = self.platform.cursor_position() {
+            return pos;
+        }
+        if let Some(window) = self.window.as_ref() {
+            if let Ok(outer) = window.outer_position() {
+                return (
+                    outer.x.saturating_add(self.last_cursor_local.0 as i32),
+                    outer.y.saturating_add(self.last_cursor_local.1 as i32),
+                );
+            }
+        }
+        (
+            self.last_cursor_local.0 as i32,
+            self.last_cursor_local.1 as i32,
+        )
+    }
+
+    fn logical_cursor(&self) -> (f64, f64) {
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        (self.last_cursor_local.0 / s, self.last_cursor_local.1 / s)
+    }
+
+    fn mascot_screen_center(&self) -> Option<(f32, f32)> {
+        let window = self.window.as_ref()?;
+        let outer = window.outer_position().ok()?;
+        let scale = window.scale_factor() as f32;
+        Some((
+            outer.x as f32 + MASCOT_ANCHOR_X * scale,
+            outer.y as f32 + MASCOT_ANCHOR_Y * scale,
+        ))
+    }
+
+    fn toggle_pomodoro(&mut self, now: Instant) {
+        match self.pomodoro.phase() {
+            PomodoroPhase::Idle => {
+                let _ = self
+                    .pomodoro
+                    .start_focus(now, &self.storage, &self.settings);
+            }
+            _ if self.pomodoro.is_running() => self.pomodoro.pause(now),
+            _ => self.pomodoro.resume(now),
+        }
+        self.synced_pomodoro_phase = Some(self.pomodoro.phase());
+    }
+
+    fn commit_onboarding(&mut self, now: Instant) {
+        let name = self.onboarding.commit();
+        let (ax, ay) = self.current_window_anchor();
+        let _ = self.storage.upsert_pet_profile(&name, ax, ay);
+        self.pet.trigger_reaction(PetReaction::TaskComplete, now);
+        self.sync_overlay_visuals();
+        self.update_pet_pose(now);
+    }
+
+    fn handle_onboarding_key(&mut self, key: Key, now: Instant) {
+        match key {
+            Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Escape) => {
+                self.commit_onboarding(now);
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if self.onboarding.backspace() {
+                    self.sync_overlay_visuals();
+                }
+            }
+            Key::Named(NamedKey::Space) => {
+                if self.onboarding.push_char(' ') {
+                    self.sync_overlay_visuals();
+                }
+            }
+            Key::Character(text) => {
+                if self.modifiers.control_key()
+                    || self.modifiers.alt_key()
+                    || self.modifiers.super_key()
+                {
+                    return;
+                }
+                let mut modified = false;
+                for ch in text.chars() {
+                    modified |= self.onboarding.push_char(ch);
+                }
+                if modified {
+                    self.sync_overlay_visuals();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_wheel_action(&mut self, action: WheelAction, now: Instant) {
+        self.wheel.close();
+        self.sync_overlay_visuals();
+        if let Some(tab) = action.dashboard_tab() {
+            open_or_focus_dashboard(tab);
+        } else {
+            self.pet.toggle_manual_sleep();
+            self.update_pet_pose(now);
+        }
+    }
+
+    fn poll_ipc(&mut self, now: Instant) {
+        let mut messages = Vec::new();
+        if let Some(server) = self.ipc_server.as_ref() {
+            while let Some(msg) = server.try_recv() {
+                messages.push(msg);
+            }
+        }
+
+        for msg in messages {
+            match msg {
+                IpcMessage::TriggerReaction { reaction } => {
+                    self.pet.trigger_reaction(reaction, now);
+                }
+                IpcMessage::PomodoroSync { phase, .. } => {
+                    self.synced_pomodoro_phase = Some(phase);
+                }
+                IpcMessage::WakePet => {
+                    self.pet.wake();
+                }
+                IpcMessage::FocusTab { .. } | IpcMessage::Ping => {}
+            }
+        }
+    }
+
+    fn poll_tray(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
+        let action = self.tray.as_ref().and_then(OverlayTray::poll_action);
+        let Some(action) = action else {
+            return;
+        };
+
+        match action {
+            TrayAction::OpenDashboard => open_or_focus_dashboard(DashboardTab::ScreenTime),
+            TrayAction::TogglePomodoro => self.toggle_pomodoro(now),
+            TrayAction::ToggleSleep => {
+                self.pet.toggle_manual_sleep();
+                self.wheel.close();
+                self.sync_overlay_visuals();
+                self.update_pet_pose(now);
+            }
+            TrayAction::ResetPosition => {
+                let area = window::primary_work_area();
+                let (w, h) = self.window.as_ref().map_or((240, 240), |win| {
+                    let s = win.inner_size();
+                    (s.width as i32, s.height as i32)
+                });
+                let (x, y) = window::default_anchor_position(area, w, h);
+                if let Some(win) = self.window.as_ref() {
+                    win.set_outer_position(PhysicalPosition::new(x, y));
+                }
+                let _ = self.storage.update_pet_anchor(x, y);
+            }
+            TrayAction::Quit => {
+                self.shutdown();
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn run_engine_tick(&mut self, now: Instant) {
+        if let Ok(status) =
+            self.usage_tracker
+                .tick(self.platform.as_ref(), &self.storage, &self.settings)
+        {
+            if status.is_idle {
+                self.continuous_active_secs = 0;
+            } else {
+                self.continuous_active_secs = self.continuous_active_secs.saturating_add(1);
+            }
+
+            let is_distraction = status.active_window.as_ref().is_some_and(|win| {
+                self.settings
+                    .distraction_apps
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&win.exe_name))
+            });
+
+            self.pet_ctx.is_idle = status.is_idle;
+            self.pet_ctx.is_deep_sleep = status.is_deep_sleep;
+            self.pet_ctx.is_coding_app = status.is_coding_app;
+            self.pet_ctx.is_distraction_app = is_distraction;
+            self.pet_ctx.continuous_active_secs = self.continuous_active_secs;
+
+            let should_hide = self.settings.hide_in_fullscreen && status.is_fullscreen;
+            if should_hide != self.is_hidden_fullscreen {
+                self.is_hidden_fullscreen = should_hide;
+                if let Some(window) = self.window.as_ref() {
+                    window.set_visible(!should_hide);
+                }
+            }
+        }
+
+        let _ = self.pomodoro.tick(&self.storage, &self.settings);
+
+        if now.saturating_duration_since(self.last_reminder_check) >= REMINDER_CHECK_INTERVAL {
+            self.last_reminder_check = now;
+            if let Ok(due) = self.reminders.evaluate_due(Local::now(), &self.storage) {
+                if !due.is_empty() {
+                    self.pet.trigger_reaction(PetReaction::ReminderPing, now);
+                }
+            }
+            if self
+                .reminders
+                .should_trigger_break_nudge(self.continuous_active_secs, &self.settings)
+            {
+                self.pet_ctx.break_nudge_active = true;
+            } else if self.continuous_active_secs == 0 {
+                self.pet_ctx.break_nudge_active = false;
+            }
+        }
+    }
+
+    fn update_pet_pose(&mut self, now: Instant) {
+        if self.is_hidden_fullscreen {
+            return;
+        }
+
+        self.pet_ctx.pomodoro_phase = self.synced_pomodoro_phase.unwrap_or(self.pomodoro.phase());
+        self.pet_ctx.completed_focus_blocks = self.pomodoro.completed_focus_blocks();
+        self.pet_ctx.cursor_delta = self
+            .mascot_screen_center()
+            .zip(self.platform.cursor_position())
+            .map(|((cx, cy), (mx, my))| (mx as f32 - cx, my as f32 - cy));
+
+        let pose = self.pet.tick(now, Local::now(), &self.pet_ctx);
+        if let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.window.as_ref()) {
+            if renderer.set_pose(pose) {
+                window.request_redraw();
+            }
+        }
+    }
+
+    fn handle_left_press(&mut self) {
+        let _ = self.resolve_local_logical_cursor();
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let Ok(outer) = window.outer_position() else {
+            return;
+        };
+        let screen_cursor = self.current_screen_cursor();
+        self.drag.on_press((outer.x, outer.y), screen_cursor);
+        self.set_hittest(true);
+    }
+
+    fn handle_left_release(&mut self) {
+        let (window_pos, win_w, win_h) = {
+            let Some(window) = self.window.as_ref() else {
+                return;
+            };
+            let Ok(outer) = window.outer_position() else {
+                return;
+            };
+            let inner = window.inner_size();
+            ((outer.x, outer.y), inner.width as i32, inner.height as i32)
+        };
+
+        let (lx, ly) = self.resolve_local_logical_cursor();
+        let now = Instant::now();
+        let area = window::primary_work_area();
+        match self.drag.on_release(now, window_pos, win_w, win_h, area) {
+            ReleaseOutcome::None => {}
+            ReleaseOutcome::Click => {
+                if self.onboarding.active {
+                    return;
+                }
+                if self.wheel.is_open {
+                    if let Some(action) = RadialWheelState::hit_test(lx, ly) {
+                        self.handle_wheel_action(action, now);
+                    } else {
+                        self.wheel.close();
+                        self.sync_overlay_visuals();
+                    }
+                } else {
+                    self.wheel.toggle();
+                    self.sync_overlay_visuals();
+                }
+            }
+            ReleaseOutcome::DoubleClick => {
+                self.wheel.close();
+                self.sync_overlay_visuals();
+                self.pet.trigger_pet_clicked(now);
+                self.update_pet_pose(now);
+            }
+            ReleaseOutcome::DragFinished { anchor } => {
+                self.wheel.close();
+                self.sync_overlay_visuals();
+                if let Some(window) = self.window.as_ref() {
+                    window.set_outer_position(PhysicalPosition::new(anchor.0, anchor.1));
+                }
+                let _ = self.storage.update_pet_anchor(anchor.0, anchor.1);
+            }
+        }
+
+        let (lx, ly) = self.last_cursor_local;
+        self.update_cursor_hittest(lx, ly);
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.usage_tracker.flush(&self.storage);
+    }
+}
+
+impl ApplicationHandler for OverlayApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let work_area = window::primary_work_area();
+        let approx_size = window::CANVAS_LOGICAL_SIZE as i32;
+        let position = window::resolve_initial_position(
+            self.saved_anchor(),
+            work_area,
+            approx_size,
+            approx_size,
+        );
+        let attrs = window::build_window_attributes(position);
+
+        let Ok(win) = event_loop.create_window(attrs) else {
+            eprintln!("dexlet-overlay: failed to create overlay window");
+            event_loop.exit();
+            return;
+        };
+        let win = Arc::new(win);
+
+        let inner = win.inner_size();
+        let clamped = window::resolve_initial_position(
+            self.saved_anchor(),
+            work_area,
+            inner.width as i32,
+            inner.height as i32,
+        );
+        if clamped != position {
+            win.set_outer_position(PhysicalPosition::new(clamped.0, clamped.1));
+        }
+
+        let Ok(context) = softbuffer::Context::new(Arc::clone(&win)) else {
+            eprintln!("dexlet-overlay: failed to create softbuffer context");
+            event_loop.exit();
+            return;
+        };
+        let Ok(surface) = softbuffer::Surface::new(&context, Arc::clone(&win)) else {
+            eprintln!("dexlet-overlay: failed to create softbuffer surface");
+            event_loop.exit();
+            return;
+        };
+
+        let Some(renderer) = OverlayRenderer::new(
+            inner.width,
+            inner.height,
+            win.scale_factor(),
+            self.onboarding.clone(),
+        ) else {
+            eprintln!("dexlet-overlay: failed to allocate tiny-skia pixmap");
+            event_loop.exit();
+            return;
+        };
+
+        self.window = Some(win);
+        self.surface = Some(surface);
+        self.renderer = Some(renderer);
+        self.render_frame();
+        // Poll real global cursor position instead of stale (0.0, 0.0) so we never
+        // deadlock on WS_EX_TRANSPARENT right at launch.
+        let delay = self.poll_global_hittest();
+        self.next_hittest_poll = Instant::now() + delay;
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.shutdown();
+                event_loop.exit();
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let now = Instant::now();
+                if self.onboarding.active {
+                    self.handle_onboarding_key(event.logical_key, now);
+                } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                    if self.wheel.is_open {
+                        self.wheel.close();
+                        self.sync_overlay_visuals();
+                    } else {
+                        self.shutdown();
+                        event_loop.exit();
+                    }
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let (Some(renderer), Some(window)) =
+                    (self.renderer.as_mut(), self.window.as_ref())
+                {
+                    renderer.resize(size.width, size.height, window.scale_factor());
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let (Some(renderer), Some(window)) =
+                    (self.renderer.as_mut(), self.window.as_ref())
+                {
+                    let inner = window.inner_size();
+                    renderer.resize(inner.width, inner.height, window.scale_factor());
+                    renderer.mark_dirty();
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed => self.handle_left_press(),
+                ElementState::Released => self.handle_left_release(),
+            },
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => {
+                let _ = self.resolve_local_logical_cursor();
+                if self.modifiers.shift_key() {
+                    self.toggle_pomodoro(Instant::now());
+                } else {
+                    open_or_focus_dashboard(DashboardTab::ScreenTime);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_cursor_local = (position.x, position.y);
+                let screen_cursor = self.current_screen_cursor();
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |window| window.scale_factor());
+                if let Some((nx, ny)) = self.drag.on_move(screen_cursor, scale) {
+                    if self.wheel.is_open {
+                        self.wheel.close();
+                        self.sync_overlay_visuals();
+                    }
+                    if let Some(window) = self.window.as_ref() {
+                        window.set_outer_position(PhysicalPosition::new(nx, ny));
+                    }
+                    self.set_hittest(true);
+                } else {
+                    if self.wheel.is_open {
+                        let (lx, ly) = self.logical_cursor();
+                        if self.wheel.set_hovered(RadialWheelState::hit_test(lx, ly)) {
+                            self.sync_overlay_visuals();
+                        }
+                    }
+                    self.update_cursor_hittest(position.x, position.y);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.render_frame();
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        self.poll_ipc(now);
+        self.poll_tray(event_loop, now);
+
+        if self.onboarding.active && now >= self.next_cursor_blink {
+            self.next_cursor_blink = now + CURSOR_BLINK_INTERVAL;
+            if self.onboarding.toggle_cursor() {
+                self.sync_overlay_visuals();
+            }
+        }
+
+        if now >= self.next_hittest_poll {
+            let delay = self.poll_global_hittest();
+            self.next_hittest_poll = now + delay;
+        }
+
+        if now >= self.next_engine_tick {
+            self.run_engine_tick(now);
+            self.next_engine_tick = now + ENGINE_TICK_INTERVAL;
+        }
+
+        self.update_pet_pose(now);
+
+        let mut next_wakeup = self
+            .next_engine_tick
+            .min(self.next_hittest_poll)
+            .min(self.pet.next_wakeup(now));
+        if self.onboarding.active {
+            next_wakeup = next_wakeup.min(self.next_cursor_blink);
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next_wakeup));
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    // Single-instance guard: if an existing overlay is listening, wake it and exit cleanly.
+    if send_ipc_message(DEFAULT_PIPE_NAME, &IpcMessage::WakePet).is_ok() {
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    let storage = match Storage::open_default() {
+        Ok(storage) => storage,
+        Err(err) => {
+            eprintln!("dexlet-overlay: failed to open SQLite storage: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    let event_loop = match EventLoop::new() {
+        Ok(el) => el,
+        Err(err) => {
+            eprintln!("dexlet-overlay: failed to initialize event loop: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    let mut app = OverlayApp::new(storage);
+    if let Err(err) = event_loop.run_app(&mut app) {
+        eprintln!("dexlet-overlay: event loop exited with error: {err}");
+        return std::process::ExitCode::FAILURE;
+    }
+    app.shutdown();
+    std::process::ExitCode::SUCCESS
+}

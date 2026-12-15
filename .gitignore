@@ -1,0 +1,11 @@
+# Rust build artifacts
+**/target/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# Environment / secrets
+.env
+.env.*

@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dexlet-core",
+    "crates/dexlet-overlay",
+    "crates/dexlet-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Internal shared library
+dexlet-core = { path = "crates/dexlet-core" }
+
+# Approved V1 dependencies (added here as each chunk consumes them; see docs/TRD.md Section 2.2)
+chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+softbuffer = "0.4"
+thiserror = "2"
+tiny-skia = "0.11"
+tray-icon = "0.19"
+winit = "0.30"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

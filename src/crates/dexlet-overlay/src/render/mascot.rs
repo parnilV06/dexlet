@@ -1,0 +1,320 @@
+//! Procedural flat 2D vector renderer for the Dexlet mascot (`tiny-skia`).
+//!
+//! Strictly flat geometry with locked Aurora palette tokens: zero 3D shading,
+//! bevels, drop shadows, or bitmap sprites.
+
+use dexlet_core::palette::{AURORA_MINT, MIDNIGHT_ABYSS};
+use tiny_skia::{FillRule, LineCap, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+
+use crate::pet::PetMood;
+use crate::render::expressions;
+
+/// Mascot outer body width in logical pixels.
+pub const MASCOT_WIDTH: f32 = 56.0;
+
+/// Mascot outer body height in logical pixels.
+pub const MASCOT_HEIGHT: f32 = 52.0;
+
+/// Parametric pose descriptor for the procedural mascot renderer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MascotPose {
+    pub mood: PetMood,
+    pub eye_offset_x: f32,
+    pub eye_offset_y: f32,
+    pub blink_scale: f32,
+    pub body_offset_y: f32,
+    pub body_tilt_deg: f32,
+    pub antenna_tilt_rad: f32,
+    pub spark_scale: f32,
+    pub yawning: bool,
+    pub show_reminder_ring: bool,
+}
+
+impl Default for MascotPose {
+    fn default() -> Self {
+        Self {
+            mood: PetMood::NeutralIdle,
+            eye_offset_x: 0.0,
+            eye_offset_y: 0.0,
+            blink_scale: 1.0,
+            body_offset_y: 0.0,
+            body_tilt_deg: 0.0,
+            antenna_tilt_rad: 0.0,
+            spark_scale: 1.0,
+            yawning: false,
+            show_reminder_ring: false,
+        }
+    }
+}
+
+/// Rasterize the Dexlet mascot centered at logical `(cx, cy)` into `pixmap`.
+pub fn draw_mascot(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    pose: &MascotPose,
+    base_transform: Transform,
+) {
+    let half_w = MASCOT_WIDTH * 0.5;
+    let half_h = MASCOT_HEIGHT * 0.5;
+    let anim_cy = cy + pose.body_offset_y;
+
+    let body_transform = if pose.body_tilt_deg.abs() > f32::EPSILON {
+        base_transform.pre_concat(Transform::from_rotate_at(pose.body_tilt_deg, cx, anim_cy))
+    } else {
+        base_transform
+    };
+
+    // 1. Twin diamond spark antennae behind the upper shoulders.
+    draw_antenna(
+        pixmap,
+        cx - 12.0,
+        anim_cy - half_h + 1.5,
+        -pose.antenna_tilt_rad,
+        pose.spark_scale,
+        body_transform,
+    );
+    draw_antenna(
+        pixmap,
+        cx + 12.0,
+        anim_cy - half_h + 1.5,
+        pose.antenna_tilt_rad,
+        pose.spark_scale,
+        body_transform,
+    );
+
+    // 2. Outer flat-topped, flat-bottomed rounded hexagon body (#2AEAB9).
+    if let Some(body_path) = build_rounded_hexagon(cx, anim_cy, half_w, half_h, 6.0) {
+        let paint = solid_paint(AURORA_MINT);
+        pixmap.fill_path(&body_path, &paint, FillRule::Winding, body_transform, None);
+    }
+
+    // 3. Recessed chamfered inner visor (#061826).
+    let visor_half_w = half_w * 0.72;
+    let visor_half_h = half_h * 0.52;
+    let visor_cy = anim_cy - 1.0;
+    if let Some(visor_path) = build_rounded_hexagon(cx, visor_cy, visor_half_w, visor_half_h, 3.5) {
+        let paint = solid_paint(MIDNIGHT_ABYSS);
+        pixmap.fill_path(&visor_path, &paint, FillRule::Winding, body_transform, None);
+    }
+
+    // 4. Mood-driven expression inside the visor.
+    expressions::draw_expression(pixmap, cx, visor_cy, pose, body_transform);
+
+    // 5. Contextual flat 2D props around the mascot silhouette.
+    expressions::draw_props(pixmap, cx, anim_cy, half_w, half_h, pose, body_transform);
+}
+
+fn draw_antenna(
+    pixmap: &mut Pixmap,
+    base_x: f32,
+    base_y: f32,
+    tilt_rad: f32,
+    spark_scale: f32,
+    base_transform: Transform,
+) {
+    let local_tilt = if tilt_rad.abs() > f32::EPSILON {
+        Transform::from_rotate_at(tilt_rad.to_degrees(), base_x, base_y)
+    } else {
+        Transform::identity()
+    };
+    let transform = base_transform.pre_concat(local_tilt);
+
+    let stem_height = 10.5;
+    let tip_y = base_y - stem_height;
+    let mint_paint = solid_paint(AURORA_MINT);
+    let abyss_paint = solid_paint(MIDNIGHT_ABYSS);
+
+    let mut stem = PathBuilder::new();
+    stem.move_to(base_x, base_y + 1.0);
+    stem.line_to(base_x, tip_y + 3.0);
+    if let Some(stem_path) = stem.finish() {
+        let stroke = Stroke {
+            width: 2.2,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&stem_path, &mint_paint, &stroke, transform, None);
+    }
+
+    let r_outer = 5.5 * spark_scale.clamp(0.8, 1.5);
+    let r_inner = 2.5 * spark_scale.clamp(0.8, 1.5);
+    if let Some(outer) = build_diamond_spark(base_x, tip_y, r_outer, r_outer) {
+        pixmap.fill_path(&outer, &mint_paint, FillRule::Winding, transform, None);
+    }
+    if let Some(inner) = build_diamond_spark(base_x, tip_y, r_inner, r_inner) {
+        pixmap.fill_path(&inner, &abyss_paint, FillRule::Winding, transform, None);
+    }
+}
+
+pub(crate) fn solid_paint(rgba: [u8; 4]) -> Paint<'static> {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+    paint
+}
+
+fn build_rounded_hexagon(cx: f32, cy: f32, half_w: f32, half_h: f32, radius: f32) -> Option<Path> {
+    let x_inner = half_w * 0.56;
+    let verts = [
+        (cx - x_inner, cy - half_h),
+        (cx + x_inner, cy - half_h),
+        (cx + half_w, cy),
+        (cx + x_inner, cy + half_h),
+        (cx - x_inner, cy + half_h),
+        (cx - half_w, cy),
+    ];
+
+    let mut pb = PathBuilder::new();
+    let n = verts.len();
+    for i in 0..n {
+        let prev = verts[(i + n - 1) % n];
+        let curr = verts[i];
+        let next = verts[(i + 1) % n];
+
+        let p_in = move_toward(curr, prev, radius);
+        let p_out = move_toward(curr, next, radius);
+
+        if i == 0 {
+            pb.move_to(p_in.0, p_in.1);
+        } else {
+            pb.line_to(p_in.0, p_in.1);
+        }
+        pb.quad_to(curr.0, curr.1, p_out.0, p_out.1);
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn move_toward(from: (f32, f32), to: (f32, f32), dist: f32) -> (f32, f32) {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= f32::EPSILON {
+        return from;
+    }
+    let step = dist.min(len * 0.45);
+    (from.0 + dx * (step / len), from.1 + dy * (step / len))
+}
+
+pub(crate) fn build_rounded_rect(cx: f32, cy: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let left = cx - w * 0.5;
+    let top = cy - h * 0.5;
+    let right = cx + w * 0.5;
+    let bottom = cy + h * 0.5;
+    let r = r.min(w * 0.5).min(h * 0.5);
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(left + r, top);
+    pb.line_to(right - r, top);
+    pb.quad_to(right, top, right, top + r);
+    pb.line_to(right, bottom - r);
+    pb.quad_to(right, bottom, right - r, bottom);
+    pb.line_to(left + r, bottom);
+    pb.quad_to(left, bottom, left, bottom - r);
+    pb.line_to(left, top + r);
+    pb.quad_to(left, top, left + r, top);
+    pb.close();
+    pb.finish()
+}
+
+pub(crate) fn build_diamond_spark(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<Path> {
+    let waist = 0.28;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, cy - ry);
+    pb.quad_to(cx + rx * waist, cy - ry * waist, cx + rx, cy);
+    pb.quad_to(cx + rx * waist, cy + ry * waist, cx, cy + ry);
+    pb.quad_to(cx - rx * waist, cy + ry * waist, cx - rx, cy);
+    pb.quad_to(cx - rx * waist, cy - ry * waist, cx, cy - ry);
+    pb.close();
+    pb.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use tiny_skia::Color;
+
+    use super::*;
+
+    #[test]
+    fn mascot_renders_aurora_tokens_and_transparent_corners() {
+        let mut pixmap = Pixmap::new(240, 240).unwrap();
+        pixmap.fill(Color::TRANSPARENT);
+        draw_mascot(
+            &mut pixmap,
+            120.0,
+            188.0,
+            &MascotPose::default(),
+            Transform::identity(),
+        );
+
+        let w = pixmap.width() as usize;
+        let pixels = pixmap.pixels();
+
+        for (x, y) in [(0, 0), (239, 0), (0, 239), (239, 239)] {
+            assert_eq!(pixels[y * w + x].alpha(), 0);
+        }
+
+        let mut saw_mint = false;
+        let mut saw_abyss = false;
+        for y in 145..220 {
+            for x in 85..155 {
+                let p = pixels[y * w + x];
+                if p.alpha() == 255 {
+                    let rgb = [p.red(), p.green(), p.blue()];
+                    if rgb == [AURORA_MINT[0], AURORA_MINT[1], AURORA_MINT[2]] {
+                        saw_mint = true;
+                    }
+                    if rgb == [MIDNIGHT_ABYSS[0], MIDNIGHT_ABYSS[1], MIDNIGHT_ABYSS[2]] {
+                        saw_abyss = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_mint);
+        assert!(saw_abyss);
+    }
+
+    #[test]
+    fn all_mood_variants_render_cleanly_with_transparent_corners() {
+        let moods = [
+            PetMood::NeutralIdle,
+            PetMood::Drowsy,
+            PetMood::Sleep,
+            PetMood::TaskComplete,
+            PetMood::PetClicked,
+            PetMood::ReminderPing,
+            PetMood::SkepticalCheck,
+            PetMood::OverdueAlert,
+            PetMood::PomodoroFocus,
+            PetMood::DeepFlow,
+            PetMood::BreakHydration,
+            PetMood::CodingMode,
+            PetMood::LateNightOwl,
+        ];
+
+        for mood in moods {
+            let mut pixmap = Pixmap::new(240, 240).unwrap();
+            pixmap.fill(Color::TRANSPARENT);
+            let pose = MascotPose {
+                mood,
+                show_reminder_ring: mood == PetMood::ReminderPing,
+                ..Default::default()
+            };
+            draw_mascot(&mut pixmap, 120.0, 188.0, &pose, Transform::identity());
+
+            let w = pixmap.width() as usize;
+            let pixels = pixmap.pixels();
+            for (x, y) in [(0, 0), (239, 0), (0, 239), (239, 239)] {
+                assert_eq!(pixels[y * w + x].alpha(), 0, "corner leak in {mood:?}");
+            }
+            let opaque_count = (145..220)
+                .flat_map(|y| (85..155).map(move |x| pixels[y * w + x]))
+                .filter(|p| p.alpha() == 255)
+                .count();
+            assert!(opaque_count > 500, "too few opaque pixels in {mood:?}");
+        }
+    }
+}
