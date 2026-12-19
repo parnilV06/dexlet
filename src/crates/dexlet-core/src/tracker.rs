@@ -16,6 +16,10 @@ pub const MIN_SESSION_SECS: u64 = 3;
 /// Idle duration threshold (in seconds) that triggers deep `Sleep` mood.
 pub const DEEP_SLEEP_IDLE_SECS: u64 = 600;
 
+/// Executable filenames excluded from screen-time tracking so Dexlet never
+/// counts its own overlay or dashboard windows in Screen Time analytics.
+pub const EXCLUDED_SELF_EXES: [&str; 2] = ["dexlet-overlay.exe", "dexlet-ui.exe"];
+
 /// Snapshot returned by [`UsageTracker::tick`] on each 1 Hz polling cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackerStatus {
@@ -101,6 +105,19 @@ impl UsageTracker {
             });
         };
 
+        if is_excluded_self_executable(&active.exe_name) {
+            self.flush(storage)?;
+            return Ok(TrackerStatus {
+                active_window: None,
+                idle_duration,
+                is_idle: false,
+                is_deep_sleep: false,
+                is_coding_app: false,
+                is_fullscreen,
+                current_session_secs: 0,
+            });
+        }
+
         let is_coding_app = is_coding_executable(&active.exe_name, &settings.coding_apps);
 
         let same_app = self
@@ -184,6 +201,14 @@ pub fn is_coding_executable(exe_name: &str, coding_apps: &[String]) -> bool {
     coding_apps
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(exe_name))
+}
+
+/// Returns `true` if `exe_name` is one of Dexlet's own executables
+/// (`dexlet-overlay.exe` or `dexlet-ui.exe`, case-insensitive).
+pub fn is_excluded_self_executable(exe_name: &str) -> bool {
+    EXCLUDED_SELF_EXES
+        .iter()
+        .any(|excluded| excluded.eq_ignore_ascii_case(exe_name))
 }
 
 #[cfg(test)]
@@ -480,5 +505,83 @@ mod tests {
             )
             .unwrap();
         assert!(!browser.is_coding_app);
+    }
+
+    #[test]
+    fn self_executables_are_excluded_from_tracking() {
+        let storage = Storage::open_in_memory().unwrap();
+        let settings = AppSettings::default();
+        let mock = MockTracker::new(Some(("Code.exe", "Visual Studio Code")), 0);
+        let mut tracker = UsageTracker::new();
+        let t0 = Instant::now();
+
+        // Track 5 seconds of a real app first.
+        tracker
+            .tick_at(t0, fixed_wall(13, 0, 0), &mock, &storage, &settings)
+            .unwrap();
+        tracker
+            .tick_at(
+                t0 + Duration::from_secs(5),
+                fixed_wall(13, 0, 5),
+                &mock,
+                &storage,
+                &settings,
+            )
+            .unwrap();
+
+        // Switch to dexlet-overlay.exe (mixed case) for 30 seconds -> flushes Code.exe, logs nothing for overlay.
+        mock.set_window(Some(("Dexlet-Overlay.EXE", "Dexlet")));
+        let s_overlay = tracker
+            .tick_at(
+                t0 + Duration::from_secs(6),
+                fixed_wall(13, 0, 6),
+                &mock,
+                &storage,
+                &settings,
+            )
+            .unwrap();
+        assert!(s_overlay.active_window.is_none());
+        assert_eq!(s_overlay.current_session_secs, 0);
+        let _ = tracker
+            .tick_at(
+                t0 + Duration::from_secs(36),
+                fixed_wall(13, 0, 36),
+                &mock,
+                &storage,
+                &settings,
+            )
+            .unwrap();
+
+        // Switch to dexlet-ui.exe for 20 seconds -> still logs nothing.
+        mock.set_window(Some(("DEXLET-UI.exe", "Dexlet UI")));
+        let s_ui = tracker
+            .tick_at(
+                t0 + Duration::from_secs(37),
+                fixed_wall(13, 0, 37),
+                &mock,
+                &storage,
+                &settings,
+            )
+            .unwrap();
+        assert!(s_ui.active_window.is_none());
+        assert_eq!(s_ui.current_session_secs, 0);
+        let _ = tracker
+            .tick_at(
+                t0 + Duration::from_secs(57),
+                fixed_wall(13, 0, 57),
+                &mock,
+                &storage,
+                &settings,
+            )
+            .unwrap();
+        tracker.flush(&storage).unwrap();
+
+        let summary = storage.daily_usage_summary("2026-12-15").unwrap();
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].app_exe, "Code.exe");
+        assert_eq!(summary[0].total_secs, 5);
+        assert!(is_excluded_self_executable("dexlet-overlay.exe"));
+        assert!(is_excluded_self_executable("dexlet-ui.exe"));
+        assert!(!is_excluded_self_executable("Code.exe"));
     }
 }

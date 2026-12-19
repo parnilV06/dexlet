@@ -1,16 +1,14 @@
 //! One-time & recurring reminders manager view (`DashboardTab::Reminders`).
 
 use chrono::{DateTime, Local};
+use cpui::{IconName, Style, Ui};
 use dexlet_core::Reminder;
 
-use crate::render::{UiAction, UiCanvas};
-use crate::theme::{ACCENT, BG_CANVAS, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{MINT, SLATE};
+use crate::views::{card_style, page_header};
 
-/// Quick trigger offset presets shown in the creation bar.
+/// Quick trigger offset presets in minutes.
 pub const PRESET_MINUTES: [i64; 4] = [15, 30, 60, 180];
-
-/// Labels matching [`PRESET_MINUTES`].
-pub const PRESET_LABELS: [&str; 4] = ["+15M", "+30M", "+1H", "+3H"];
 
 /// Repeat rule selector options compatible with `dexlet_core::ReminderScheduler`.
 pub fn repeat_rule_for_index(idx: u8) -> Option<&'static str> {
@@ -19,16 +17,6 @@ pub fn repeat_rule_for_index(idx: u8) -> Option<&'static str> {
         2 => Some("weekdays"),
         3 => Some("hourly_interval:30"),
         _ => None,
-    }
-}
-
-/// Display label for a repeat-rule index.
-pub fn repeat_label_for_index(idx: u8) -> &'static str {
-    match idx {
-        1 => "DAILY",
-        2 => "WEEKDAYS",
-        3 => "EVERY 30M",
-        _ => "ONCE",
     }
 }
 
@@ -51,162 +39,145 @@ pub fn format_trigger_local(trigger_at: &str) -> String {
         .unwrap_or_else(|_| trigger_at.to_owned())
 }
 
-/// Snapshot rendered by [`draw_reminders`].
-pub struct RemindersViewData<'a> {
-    pub items: &'a [Reminder],
-    pub title_text: &'a str,
-    pub title_focused: bool,
-    pub preset_idx: u8,
-    pub repeat_idx: u8,
+/// Actions emitted from the Reminders view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderAction {
+    Add,
+    Toggle(i64),
+    Delete(i64),
 }
 
-/// Render the Reminders management view inside `(x, y, w, h)`.
-pub fn draw_reminders(
-    canvas: &mut UiCanvas<'_>,
-    data: &RemindersViewData<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    _h: f32,
-) {
-    canvas.draw_text("REMINDERS", x, y + 4.0, 16.0, 2.0, TEXT_PRIMARY);
+/// Render the Reminders view.
+pub fn show_reminders(
+    ui: &mut Ui<'_>,
+    items: &[Reminder],
+    title: &mut String,
+    preset_idx: &mut u8,
+    repeat_idx: &mut u8,
+) -> Option<ReminderAction> {
+    let mut action = None;
 
-    // Creation bar card.
-    let form_y = y + 38.0;
-    let form_h = 114.0;
-    canvas.draw_card(x, form_y, w, form_h, BG_CARD, BORDER_SUBTLE);
-
-    canvas.draw_input_box(
-        UiAction::ReminderFocusTitle,
-        data.title_text,
-        "REMINDER TITLE...",
-        data.title_focused,
-        x + 14.0,
-        form_y + 14.0,
-        w - 156.0,
-        32.0,
-        BG_CANVAS,
-        TEXT_PRIMARY,
-        TEXT_MUTED,
-        BORDER_SUBTLE,
-        ACCENT,
-    );
-    canvas.draw_button(
-        UiAction::ReminderAdd,
-        "ADD REMINDER",
-        x + w - 134.0,
-        form_y + 14.0,
-        120.0,
-        32.0,
-        ACCENT,
-        BG_CANVAS,
-        ACCENT,
-    );
-
-    // Preset offset chips.
-    let mut px = x + 14.0;
-    let py = form_y + 58.0;
-    for (i, label) in PRESET_LABELS.iter().enumerate() {
-        let active = data.preset_idx == i as u8;
-        canvas.draw_button(
-            UiAction::ReminderPreset(i as u8),
-            label,
-            px,
-            py,
-            60.0,
-            26.0,
-            if active { ACCENT } else { BG_CANVAS },
-            if active { BG_CANVAS } else { TEXT_PRIMARY },
-            if active { ACCENT } else { BORDER_SUBTLE },
+    ui.column().fill().p(24).gap(18).children(|ui| {
+        page_header(
+            ui,
+            "Reminders",
+            "Gentle alerts evaluated every 5s without stealing focus",
         );
-        px += 66.0;
-    }
 
-    // Repeat rule chips.
-    let mut rx = px + 14.0;
-    for idx in 0..4u8 {
-        let label = repeat_label_for_index(idx);
-        let rw = match idx {
-            0 => 56.0,
-            1 => 62.0,
-            2 => 84.0,
-            _ => 86.0,
-        };
-        if rx + rw > x + w - 12.0 {
-            break;
-        }
-        let active = data.repeat_idx == idx;
-        canvas.draw_button(
-            UiAction::ReminderRepeat(idx),
-            label,
-            rx,
-            py,
-            rw,
-            26.0,
-            if active { ACCENT } else { BG_CANVAS },
-            if active { BG_CANVAS } else { TEXT_PRIMARY },
-            if active { ACCENT } else { BORDER_SUBTLE },
-        );
-        rx += rw + 6.0;
-    }
+        // Creation bar card.
+        ui.container(card_style()).children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if ui
+                    .text_input(title)
+                    .placeholder("Reminder title...")
+                    .max_length(100)
+                    .w_fill()
+                    .submitted()
+                {
+                    action = Some(ReminderAction::Add);
+                }
+                if ui
+                    .button("Add Reminder")
+                    .primary()
+                    .icon(IconName::Plus)
+                    .disabled(title.trim().is_empty())
+                    .clicked()
+                {
+                    action = Some(ReminderAction::Add);
+                }
+            });
 
-    // Scheduled reminders list.
-    let list_y = form_y + form_h + 18.0;
-    if data.items.is_empty() {
-        canvas.draw_card(x, list_y, w, 96.0, BG_CARD, BORDER_SUBTLE);
-        canvas.draw_text_centered(
-            "NO REMINDERS SCHEDULED",
-            x + w * 0.5,
-            list_y + 42.0,
-            9.5,
-            1.35,
-            TEXT_MUTED,
-        );
-        return;
-    }
+            ui.flow().w_fill().gap(10).items_center().children(|ui| {
+                ui.segmented(preset_idx)
+                    .small()
+                    .aria_label("Quick trigger offset")
+                    .children(|group| {
+                        group.item(0, "+15m");
+                        group.item(1, "+30m");
+                        group.item(2, "+1h");
+                        group.item(3, "+3h");
+                    });
+                ui.segmented(repeat_idx)
+                    .small()
+                    .aria_label("Recurrence rule")
+                    .children(|group| {
+                        group.item(0, "Once");
+                        group.item(1, "Daily");
+                        group.item(2, "Weekdays");
+                        group.item(3, "Every 30m");
+                    });
+            });
+        });
 
-    let max_rows = data.items.len().min(6);
-    let row_h = 52.0;
-    for (i, item) in data.items.iter().take(max_rows).enumerate() {
-        let ry = list_y + i as f32 * (row_h + 8.0);
-        canvas.draw_card(x, ry, w, row_h, BG_CARD, BORDER_SUBTLE);
+        // Scheduled list.
+        ui.container(card_style().h_fill()).children(|ui| {
+            if items.is_empty() {
+                ui.empty("No reminders scheduled")
+                    .icon(IconName::Bell)
+                    .description(
+                        "Pick a quick time offset above to schedule a one-time or recurring ping.",
+                    );
+            } else {
+                ui.scroll().fill().gap(8).pr(4).children(|ui| {
+                    for item in items {
+                        let id = item.id;
+                        let when = format_trigger_local(&item.trigger_at);
+                        let rule_badge = match item.repeat_rule.as_deref() {
+                            Some("daily") => "Daily",
+                            Some("weekdays") => "Weekdays",
+                            Some(r) if r.starts_with("hourly_interval:") => "Every 30m",
+                            _ => "Once",
+                        };
 
-        let title_short: String = item.title.chars().take(28).collect();
-        canvas.draw_text(&title_short, x + 16.0, ry + 11.0, 9.0, 1.3, TEXT_PRIMARY);
+                        ui.key(id, |ui| {
+                            let row_style = Style::row()
+                                .w_fill()
+                                .px(12)
+                                .py(10)
+                                .gap(10)
+                                .items_center()
+                                .justify_between()
+                                .bg(SLATE)
+                                .rounded(8);
+                            ui.container(row_style).children(|ui| {
+                                ui.column().w_fill().gap(3).children(|ui| {
+                                    ui.text(&item.title).font_medium().truncate();
+                                    ui.row().gap(8).items_center().children(|ui| {
+                                        ui.icon(IconName::AlarmClock).size(13).text_color(MINT);
+                                        ui.text(when).text_sm().muted().tabular_nums(true);
+                                        ui.badge(rule_badge);
+                                    });
+                                });
+                                ui.row().gap(8).items_center().children(|ui| {
+                                    let mut enabled = item.enabled;
+                                    if ui
+                                        .switch(&mut enabled, "")
+                                        .aria_label("Enable reminder")
+                                        .changed()
+                                    {
+                                        action = Some(ReminderAction::Toggle(id));
+                                    }
+                                    if ui
+                                        .button("Delete reminder")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Trash)
+                                        .icon_only()
+                                        .tooltip("Delete")
+                                        .clicked()
+                                    {
+                                        action = Some(ReminderAction::Delete(id));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+            }
+        });
+    });
 
-        let when = format_trigger_local(&item.trigger_at);
-        let rule_badge = match item.repeat_rule.as_deref() {
-            Some("daily") => "DAILY",
-            Some("weekdays") => "WEEKDAYS",
-            Some(r) if r.starts_with("hourly_interval:") => "EVERY 30M",
-            _ => "ONCE",
-        };
-        let meta = format!("{when}   {rule_badge}");
-        canvas.draw_text(&meta, x + 16.0, ry + 30.0, 7.6, 1.15, TEXT_MUTED);
-
-        canvas.draw_button(
-            UiAction::ReminderToggle(item.id),
-            if item.enabled { "ON" } else { "OFF" },
-            x + w - 118.0,
-            ry + 13.0,
-            50.0,
-            26.0,
-            if item.enabled { ACCENT } else { BG_CANVAS },
-            if item.enabled { BG_CANVAS } else { TEXT_MUTED },
-            if item.enabled { ACCENT } else { BORDER_SUBTLE },
-        );
-        canvas.draw_button(
-            UiAction::ReminderDelete(item.id),
-            "DEL",
-            x + w - 62.0,
-            ry + 13.0,
-            48.0,
-            26.0,
-            BG_CANVAS,
-            TEXT_MUTED,
-            BORDER_SUBTLE,
-        );
-    }
+    action
 }
 
 #[cfg(test)]

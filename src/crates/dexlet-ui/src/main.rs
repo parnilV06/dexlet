@@ -1,18 +1,17 @@
-//! On-demand, zero-GPU `dexlet-ui` companion dashboard process (Phase 4 — Chunk 4.2).
+//! On-demand, zero-GPU `dexlet-ui` companion dashboard built on `cpui`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod autostart;
-mod input;
-mod render;
 mod theme;
 mod views;
 
+use cpui::{Appearance, Options};
 use dexlet_core::{DashboardTab, Storage};
-use winit::event_loop::EventLoop;
 
 use crate::app::DashboardApp;
+use crate::theme::aurora_theme;
 
 /// Parse `--tab <slug>` CLI argument into a [`DashboardTab`].
 ///
@@ -39,30 +38,32 @@ pub fn parse_tab_arg(args: impl IntoIterator<Item = String>) -> DashboardTab {
     DashboardTab::ScreenTime
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let initial_tab = parse_tab_arg(std::env::args());
 
     let storage = match Storage::open_default() {
         Ok(storage) => storage,
         Err(err) => {
             eprintln!("dexlet-ui: failed to open SQLite storage: {err}");
-            std::process::exit(1);
+            return std::process::ExitCode::FAILURE;
         }
     };
 
-    let event_loop = match EventLoop::new() {
-        Ok(el) => el,
-        Err(err) => {
-            eprintln!("dexlet-ui: failed to initialize event loop: {err}");
-            std::process::exit(1);
-        }
-    };
+    let theme = aurora_theme();
+    let options = Options::new("Dexlet — Companion Dashboard")
+        .size(860, 580)
+        .min_size(720, 480)
+        .centered()
+        .appearance(Appearance::Dark)
+        .themes(theme, theme);
 
-    let mut app = DashboardApp::new(storage, initial_tab);
-    if let Err(err) = event_loop.run_app(&mut app) {
-        eprintln!("dexlet-ui: event loop exited with error: {err}");
-        std::process::exit(1);
+    let app = DashboardApp::new(storage, initial_tab);
+    if let Err(err) = cpui::run(options, app) {
+        eprintln!("dexlet-ui: cpui exited with error: {err}");
+        return std::process::ExitCode::FAILURE;
     }
+
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -115,7 +116,6 @@ mod tests {
             parse_tab_arg(args(&["dexlet-ui", "--tab", "settings"])),
             DashboardTab::Settings
         );
-        // Missing or unknown values fall back safely to ScreenTime.
         assert_eq!(
             parse_tab_arg(args(&["dexlet-ui"])),
             DashboardTab::ScreenTime

@@ -18,6 +18,8 @@ dexlet-core = { path = "crates/dexlet-core" }
 
 # Approved V1 dependencies (added here as each chunk consumes them; see docs/TRD.md Section 2.2)
 chrono = { version = "0.4", features = ["serde"] }
+cpui = "0.4.0"
+cpui-icons = "0.4.0"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

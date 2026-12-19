@@ -1,108 +1,113 @@
-//! Single-instance zero-GPU `dexlet-ui` companion dashboard shell (Phase 4 — Chunk 4.2).
+//! `cpui` companion dashboard shell (`DashboardApp`) with dual-pipe IPC and
+//! adaptive background wake threads.
 
 use std::collections::HashMap;
-use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Local};
-use dexlet_core::db::MAX_PET_NAME_LEN;
+use cpui::{App, AppControl, IconName, Style, Ui, Window};
 use dexlet_core::{
     send_ipc_message, AppSettings, AppUsageSummary, DashboardTab, IpcMessage, IpcServer, Note,
     PetReaction, PomodoroEngine, PomodoroPhase, Reminder, Storage, TodoItem, DEFAULT_PIPE_NAME,
     UI_PIPE_NAME,
 };
-use tiny_skia::{Color, Pixmap};
-use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
 
 use crate::autostart;
-use crate::input::TextFieldState;
-use crate::render::{blit_pixmap_to_buffer, HitRect, UiAction, UiCanvas};
-use crate::theme::{
-    ACCENT, BG_CANVAS, BG_CARD, BORDER_SUBTLE, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT,
-    MIN_WIDTH, SIDEBAR_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
-};
-use crate::views::focus::{draw_focus, FocusData};
-use crate::views::notes::{draw_notes, NotesViewData};
+use crate::theme::{HAIRLINE, MINT, SURFACE_ELEVATED};
+use crate::views::focus::{show_focus, FocusAction, FocusData};
+use crate::views::notes::{show_notes, NoteAction};
 use crate::views::reminders::{
-    draw_reminders, preset_minutes_for_index, repeat_rule_for_index, RemindersViewData,
+    preset_minutes_for_index, repeat_rule_for_index, show_reminders, ReminderAction,
 };
-use crate::views::settings::{draw_settings, SettingsViewData, POMODORO_PRESETS};
-use crate::views::stats::{draw_stats, StatsData, StatsRange};
-use crate::views::tasks::{draw_tasks, TaskFilter, TasksViewData};
+use crate::views::settings::{show_settings, SettingsAction, POMODORO_PRESETS};
+use crate::views::stats::{show_stats, StatsData, StatsRange};
+use crate::views::tasks::{show_tasks, TaskAction, TaskFilter};
 
-const IPC_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const DATA_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const NOTE_AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+const DATA_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const KEY_BREAK_NUDGE_MINS: &str = "break_nudge_mins";
 const KEY_AUTOSTART_ENABLED: &str = "autostart_enabled";
 
-const NAV_TABS: [(DashboardTab, &str); 6] = [
-    (DashboardTab::ScreenTime, "STATS"),
-    (DashboardTab::Pomodoro, "FOCUS"),
-    (DashboardTab::Todos, "TASKS"),
-    (DashboardTab::Notepad, "NOTES"),
-    (DashboardTab::Reminders, "REMINDERS"),
-    (DashboardTab::Settings, "SETTINGS"),
+const NAV_ITEMS: [(DashboardTab, &str, IconName); 6] = [
+    (DashboardTab::ScreenTime, "Stats", IconName::Clock),
+    (DashboardTab::Pomodoro, "Focus", IconName::Timer),
+    (DashboardTab::Todos, "Tasks", IconName::Checklist),
+    (DashboardTab::Notepad, "Notes", IconName::FileText),
+    (DashboardTab::Reminders, "Reminders", IconName::Bell),
+    (DashboardTab::Settings, "Settings", IconName::Settings),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveField {
-    None,
-    TaskNew,
-    NoteTitle,
-    NoteBody,
-    ReminderTitle,
-    SettingsPetName,
+struct WakeSignal {
+    active: AtomicBool,
+    stop: AtomicBool,
+    mutex: Mutex<()>,
+    cvar: Condvar,
 }
 
-/// Main `winit` application controller for the companion dashboard.
+impl WakeSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            mutex: Mutex::new(()),
+            cvar: Condvar::new(),
+        })
+    }
+
+    fn set_active(&self, active: bool) {
+        let prev = self.active.swap(active, Ordering::SeqCst);
+        if active && !prev {
+            self.cvar.notify_one();
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.cvar.notify_all();
+    }
+}
+
+/// Main `cpui::App` state for the on-demand Dexlet dashboard.
 pub struct DashboardApp {
     storage: Storage,
     settings: AppSettings,
     pet_name: String,
     active_tab: DashboardTab,
+    // Stats
     stats_range: StatsRange,
     stats_data: StatsData,
+    last_stats_refresh: Instant,
+    // Focus
     pomodoro: PomodoroEngine,
     // Tasks
     todos: Vec<TodoItem>,
     task_filter: TaskFilter,
-    task_input: TextFieldState,
+    task_input: String,
     // Notes
     notes: Vec<Note>,
     active_note_id: i64,
-    note_title_input: TextFieldState,
-    note_body_input: TextFieldState,
+    note_title: String,
+    note_body: String,
     note_dirty: bool,
     note_last_edit: Option<Instant>,
     // Reminders
     reminders: Vec<Reminder>,
-    reminder_input: TextFieldState,
+    reminder_title: String,
     reminder_preset_idx: u8,
     reminder_repeat_idx: u8,
     // Settings
-    pet_name_input: TextFieldState,
+    pet_name_input: String,
     break_nudge_mins: u64,
     autostart_enabled: bool,
     settings_saved_until: Option<Instant>,
-    // Window / input / IPC
-    active_field: ActiveField,
-    modifiers: ModifiersState,
-    ipc_server: Option<IpcServer>,
-    window: Option<Arc<Window>>,
-    surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
-    pixmap: Option<Pixmap>,
-    hits: Vec<HitRect>,
-    cursor_local: (f64, f64),
-    dirty: bool,
-    next_poll: Instant,
-    last_stats_refresh: Instant,
+    // Background IPC + timer wake bridges
+    ipc_rx: Option<mpsc::Receiver<IpcMessage>>,
+    wake_signal: Arc<WakeSignal>,
+    ipc_thread: Option<JoinHandle<()>>,
+    timer_thread: Option<JoinHandle<()>>,
 }
 
 impl DashboardApp {
@@ -114,7 +119,7 @@ impl DashboardApp {
             .get_pet_profile()
             .ok()
             .flatten()
-            .map_or_else(|| "DEX".to_owned(), |p| p.name);
+            .map_or_else(|| "Dex".to_owned(), |p| p.name);
         let break_nudge_mins = storage
             .get_setting(KEY_BREAK_NUDGE_MINS)
             .ok()
@@ -137,166 +142,138 @@ impl DashboardApp {
                 notes.push(n);
             }
         }
-        let (active_note_id, init_title, init_body) = notes
+        let (active_note_id, note_title, note_body) = notes
             .first()
             .map_or((0, String::new(), String::new()), |n| {
                 (n.id, n.title.clone(), n.content.clone())
             });
 
-        let ipc_server = IpcServer::start(UI_PIPE_NAME).ok();
-
         let mut app = Self {
             storage,
             settings,
-            pet_name_input: TextFieldState::with_text(&pet_name, false, MAX_PET_NAME_LEN),
+            pet_name_input: pet_name.clone(),
             pet_name,
             active_tab: initial_tab,
             stats_range: StatsRange::Today,
             stats_data: StatsData::default(),
+            last_stats_refresh: now,
             pomodoro: PomodoroEngine::new(),
             todos,
             task_filter: TaskFilter::All,
-            task_input: TextFieldState::new(false, 120),
+            task_input: String::new(),
             notes,
             active_note_id,
-            note_title_input: TextFieldState::with_text(init_title, false, 48),
-            note_body_input: TextFieldState::with_text(init_body, true, 4000),
+            note_title,
+            note_body,
             note_dirty: false,
             note_last_edit: None,
             reminders,
-            reminder_input: TextFieldState::new(false, 100),
+            reminder_title: String::new(),
             reminder_preset_idx: 0,
             reminder_repeat_idx: 0,
             break_nudge_mins,
             autostart_enabled,
             settings_saved_until: None,
-            active_field: ActiveField::None,
-            modifiers: ModifiersState::empty(),
-            ipc_server,
-            window: None,
-            surface: None,
-            pixmap: None,
-            hits: Vec::new(),
-            cursor_local: (0.0, 0.0),
-            dirty: true,
-            next_poll: now + IPC_POLL_INTERVAL,
-            last_stats_refresh: now,
+            ipc_rx: None,
+            wake_signal: WakeSignal::new(),
+            ipc_thread: None,
+            timer_thread: None,
         };
         app.refresh_stats();
         app
     }
 
-    fn set_focus(&mut self, field: ActiveField) {
-        self.active_field = field;
-        self.task_input.focused = field == ActiveField::TaskNew;
-        self.note_title_input.focused = field == ActiveField::NoteTitle;
-        self.note_body_input.focused = field == ActiveField::NoteBody;
-        self.reminder_input.focused = field == ActiveField::ReminderTitle;
-        self.pet_name_input.focused = field == ActiveField::SettingsPetName;
-        self.dirty = true;
+    fn ensure_background_workers(&mut self, app: &AppControl<'_>) {
+        if self.ipc_rx.is_some() {
+            return;
+        }
+
+        let waker = app.waker();
+        let signal = Arc::clone(&self.wake_signal);
+        let (tx, rx) = mpsc::channel();
+        self.ipc_rx = Some(rx);
+
+        let ipc_signal = Arc::clone(&signal);
+        let ipc_waker = waker.clone();
+        self.ipc_thread = thread::Builder::new()
+            .name("dexlet-ui-ipc-bridge".to_owned())
+            .spawn(move || {
+                let Ok(server) = IpcServer::start(UI_PIPE_NAME) else {
+                    return;
+                };
+                while !ipc_signal.stop.load(Ordering::SeqCst) {
+                    if let Some(msg) = server.recv_timeout(Duration::from_millis(200)) {
+                        if tx.send(msg).is_err() {
+                            break;
+                        }
+                        ipc_waker.wake();
+                    }
+                }
+            })
+            .ok();
+
+        let timer_signal = Arc::clone(&signal);
+        self.timer_thread = thread::Builder::new()
+            .name("dexlet-ui-timer".to_owned())
+            .spawn(move || {
+                while !timer_signal.stop.load(Ordering::SeqCst) {
+                    if timer_signal.active.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(250));
+                        if !timer_signal.stop.load(Ordering::SeqCst)
+                            && timer_signal.active.load(Ordering::SeqCst)
+                        {
+                            waker.wake();
+                        }
+                    } else if let Ok(guard) = timer_signal.mutex.lock() {
+                        drop(timer_signal.cvar.wait(guard));
+                    } else {
+                        break;
+                    }
+                }
+            })
+            .ok();
+    }
+
+    fn refresh_wake_flag(&self) {
+        let needs_tick = self.pomodoro.is_running()
+            || self.note_dirty
+            || self.settings_saved_until.is_some()
+            || self.active_tab == DashboardTab::ScreenTime;
+        self.wake_signal.set_active(needs_tick);
     }
 
     fn flush_note(&mut self) {
         if !self.note_dirty || self.active_note_id <= 0 {
             return;
         }
-        let _ = self
-            .storage
-            .rename_note(self.active_note_id, &self.note_title_input.text);
-        let _ = self
-            .storage
-            .save_note(self.active_note_id, &self.note_body_input.text);
+        let clean_title = if self.note_title.trim().is_empty() {
+            "Quick Note".to_owned()
+        } else {
+            self.note_title.trim().to_owned()
+        };
+        let _ = self.storage.rename_note(self.active_note_id, &clean_title);
+        let _ = self.storage.save_note(self.active_note_id, &self.note_body);
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == self.active_note_id) {
-            n.title = if self.note_title_input.text.trim().is_empty() {
-                "Quick Note".to_owned()
-            } else {
-                self.note_title_input.text.trim().to_owned()
-            };
-            n.content = self.note_body_input.text.clone();
+            n.title = clean_title;
+            n.content = self.note_body.clone();
         }
         self.note_dirty = false;
         self.note_last_edit = None;
-        self.dirty = true;
     }
 
-    fn load_note_into_editor(&mut self, note_id: i64) {
+    fn load_note(&mut self, note_id: i64) {
         if let Some(note) = self.notes.iter().find(|n| n.id == note_id) {
             self.active_note_id = note.id;
-            self.note_title_input = TextFieldState::with_text(&note.title, false, 48);
-            self.note_body_input = TextFieldState::with_text(&note.content, true, 4000);
+            self.note_title = note.title.clone();
+            self.note_body = note.content.clone();
             self.note_dirty = false;
             self.note_last_edit = None;
-            self.dirty = true;
-        }
-    }
-
-    fn submit_task(&mut self) {
-        let title = self.task_input.text.trim().to_owned();
-        if title.is_empty() {
-            return;
-        }
-        if self.storage.add_todo(&title).is_ok() {
-            self.task_input.clear();
-            self.todos = self.storage.list_todos().unwrap_or_default();
-            self.dirty = true;
-        }
-    }
-
-    fn reorder_task(&mut self, id: i64, delta: isize) {
-        let Some(pos) = self.todos.iter().position(|t| t.id == id) else {
-            return;
-        };
-        let target = pos as isize + delta;
-        if target < 0 || target as usize >= self.todos.len() {
-            return;
-        }
-        self.todos.swap(pos, target as usize);
-        let ids: Vec<i64> = self.todos.iter().map(|t| t.id).collect();
-        let _ = self.storage.reorder_todos(&ids);
-        self.dirty = true;
-    }
-
-    fn submit_reminder(&mut self) {
-        let title = self.reminder_input.text.trim().to_owned();
-        if title.is_empty() {
-            return;
-        }
-        let mins = preset_minutes_for_index(self.reminder_preset_idx);
-        let trigger_at = (Local::now() + ChronoDuration::minutes(mins)).to_rfc3339();
-        let repeat = repeat_rule_for_index(self.reminder_repeat_idx);
-        if self
-            .storage
-            .add_reminder(&title, &trigger_at, repeat)
-            .is_ok()
-        {
-            self.reminder_input.clear();
-            self.reminders = self.storage.list_reminders().unwrap_or_default();
-            self.dirty = true;
-        }
-    }
-
-    fn save_pet_name(&mut self, now: Instant) {
-        let (ax, ay) = self
-            .storage
-            .get_pet_profile()
-            .ok()
-            .flatten()
-            .map_or((-1, -1), |p| (p.anchor_x, p.anchor_y));
-        if let Ok(profile) = self
-            .storage
-            .upsert_pet_profile(&self.pet_name_input.text, ax, ay)
-        {
-            self.pet_name = profile.name.clone();
-            self.pet_name_input = TextFieldState::with_text(&profile.name, false, MAX_PET_NAME_LEN);
-            self.settings_saved_until = Some(now + Duration::from_secs(2));
-            self.dirty = true;
         }
     }
 
     fn refresh_stats(&mut self) {
         let today = Local::now().date_naive();
         let mut combined: HashMap<(String, String), u64> = HashMap::new();
-
         let days = match self.stats_range {
             StatsRange::Today => 1,
             StatsRange::Last7Days => 7,
@@ -348,7 +325,6 @@ impl DashboardApp {
             coding_secs,
             entries,
         };
-        self.dirty = true;
     }
 
     fn broadcast_pomodoro_sync(&self) {
@@ -360,574 +336,360 @@ impl DashboardApp {
         let _ = send_ipc_message(DEFAULT_PIPE_NAME, &msg);
     }
 
-    fn handle_key_press(&mut self, key: Key) {
-        let now = Instant::now();
-        let field = self.active_field;
-        if field == ActiveField::None {
-            return;
-        }
-
-        match key {
-            Key::Named(NamedKey::Enter) => {
-                let submitted = match field {
-                    ActiveField::TaskNew => self.task_input.on_enter(),
-                    ActiveField::NoteTitle => self.note_title_input.on_enter(),
-                    ActiveField::NoteBody => {
-                        let res = self.note_body_input.on_enter();
-                        self.note_dirty = true;
-                        self.note_last_edit = Some(now);
-                        res
-                    }
-                    ActiveField::ReminderTitle => self.reminder_input.on_enter(),
-                    ActiveField::SettingsPetName => self.pet_name_input.on_enter(),
-                    ActiveField::None => false,
-                };
-                if submitted {
-                    match field {
-                        ActiveField::TaskNew => self.submit_task(),
-                        ActiveField::NoteTitle => self.flush_note(),
-                        ActiveField::ReminderTitle => self.submit_reminder(),
-                        ActiveField::SettingsPetName => self.save_pet_name(now),
-                        ActiveField::NoteBody | ActiveField::None => {}
-                    }
-                }
-                self.dirty = true;
-            }
-            Key::Named(NamedKey::Backspace) => {
-                let changed = match field {
-                    ActiveField::TaskNew => self.task_input.backspace(),
-                    ActiveField::NoteTitle => self.note_title_input.backspace(),
-                    ActiveField::NoteBody => self.note_body_input.backspace(),
-                    ActiveField::ReminderTitle => self.reminder_input.backspace(),
-                    ActiveField::SettingsPetName => self.pet_name_input.backspace(),
-                    ActiveField::None => false,
-                };
-                if changed {
-                    if matches!(field, ActiveField::NoteTitle | ActiveField::NoteBody) {
-                        self.note_dirty = true;
-                        self.note_last_edit = Some(now);
-                    }
-                    self.dirty = true;
-                }
-            }
-            Key::Named(NamedKey::Space) => {
-                self.insert_text_char(' ', now);
-            }
-            Key::Character(text) => {
-                if self.modifiers.control_key()
-                    || self.modifiers.alt_key()
-                    || self.modifiers.super_key()
-                {
-                    return;
-                }
-                for ch in text.chars() {
-                    self.insert_text_char(ch, now);
-                }
-            }
-            _ => {}
-        }
-
-        if self.dirty {
-            if let Some(window) = self.window.as_ref() {
-                window.request_redraw();
-            }
-        }
+    fn send_task_complete(&self) {
+        let _ = send_ipc_message(
+            DEFAULT_PIPE_NAME,
+            &IpcMessage::TriggerReaction {
+                reaction: PetReaction::TaskComplete,
+            },
+        );
     }
 
-    fn insert_text_char(&mut self, ch: char, now: Instant) {
-        let changed = match self.active_field {
-            ActiveField::TaskNew => self.task_input.insert_char(ch),
-            ActiveField::NoteTitle => self.note_title_input.insert_char(ch),
-            ActiveField::NoteBody => self.note_body_input.insert_char(ch),
-            ActiveField::ReminderTitle => self.reminder_input.insert_char(ch),
-            ActiveField::SettingsPetName => self.pet_name_input.insert_char(ch),
-            ActiveField::None => false,
-        };
-        if changed {
-            if matches!(
-                self.active_field,
-                ActiveField::NoteTitle | ActiveField::NoteBody
-            ) {
-                self.note_dirty = true;
-                self.note_last_edit = Some(now);
-            }
-            self.dirty = true;
-        }
-    }
-
-    fn handle_action(&mut self, action: UiAction) {
+    fn handle_focus_action(&mut self, action: FocusAction) {
         let now = Instant::now();
         match action {
-            UiAction::SelectTab(tab) => {
-                if self.active_tab != tab {
-                    self.flush_note();
-                    self.set_focus(ActiveField::None);
-                    self.active_tab = tab;
-                    if tab == DashboardTab::ScreenTime {
-                        self.refresh_stats();
-                    }
-                    self.dirty = true;
-                }
-            }
-            UiAction::StatsToday => {
-                if self.stats_range != StatsRange::Today {
-                    self.stats_range = StatsRange::Today;
-                    self.refresh_stats();
-                }
-            }
-            UiAction::StatsSevenDays => {
-                if self.stats_range != StatsRange::Last7Days {
-                    self.stats_range = StatsRange::Last7Days;
-                    self.refresh_stats();
-                }
-            }
-            UiAction::FocusStart => {
+            FocusAction::Start => {
                 let _ = self
                     .pomodoro
                     .start_focus(now, &self.storage, &self.settings);
-                self.broadcast_pomodoro_sync();
-                self.dirty = true;
             }
-            UiAction::FocusPauseResume => {
-                if self.pomodoro.is_running() {
-                    self.pomodoro.pause(now);
-                } else {
-                    self.pomodoro.resume(now);
-                }
-                self.broadcast_pomodoro_sync();
-                self.dirty = true;
-            }
-            UiAction::FocusSkip => {
+            FocusAction::Pause => self.pomodoro.pause(now),
+            FocusAction::Resume => self.pomodoro.resume(now),
+            FocusAction::Skip => {
                 if let Ok(Some(ev)) = self.pomodoro.skip_phase(now, &self.storage, &self.settings) {
                     if ev.completed_phase == PomodoroPhase::Focus {
-                        let _ = send_ipc_message(
-                            DEFAULT_PIPE_NAME,
-                            &IpcMessage::TriggerReaction {
-                                reaction: PetReaction::TaskComplete,
-                            },
-                        );
+                        self.send_task_complete();
                     }
                 }
-                self.broadcast_pomodoro_sync();
-                self.dirty = true;
             }
-            UiAction::FocusReset => {
+            FocusAction::Reset => {
                 let _ = self.pomodoro.reset(&self.storage);
-                self.broadcast_pomodoro_sync();
-                self.dirty = true;
             }
-            // Tasks
-            UiAction::TaskFocusInput => self.set_focus(ActiveField::TaskNew),
-            UiAction::TaskAdd => self.submit_task(),
-            UiAction::TaskFilter(id) => {
-                self.task_filter = TaskFilter::from_id(id);
-                self.dirty = true;
+        }
+        self.broadcast_pomodoro_sync();
+        self.refresh_wake_flag();
+    }
+
+    fn handle_task_action(&mut self, action: TaskAction) {
+        match action {
+            TaskAction::Add => {
+                let title = self.task_input.trim().to_owned();
+                if !title.is_empty() && self.storage.add_todo(&title).is_ok() {
+                    self.task_input.clear();
+                    self.todos = self.storage.list_todos().unwrap_or_default();
+                }
             }
-            UiAction::TaskToggle(id) => {
+            TaskAction::Toggle(id) => {
                 let was_incomplete = self.todos.iter().any(|t| t.id == id && !t.completed);
                 if let Ok(Some(updated)) = self.storage.toggle_todo(id) {
                     if was_incomplete && updated.completed {
-                        let _ = send_ipc_message(
-                            DEFAULT_PIPE_NAME,
-                            &IpcMessage::TriggerReaction {
-                                reaction: PetReaction::TaskComplete,
-                            },
-                        );
+                        self.send_task_complete();
                     }
                     self.todos = self.storage.list_todos().unwrap_or_default();
-                    self.dirty = true;
                 }
             }
-            UiAction::TaskMoveUp(id) => self.reorder_task(id, -1),
-            UiAction::TaskMoveDown(id) => self.reorder_task(id, 1),
-            UiAction::TaskDelete(id) => {
+            TaskAction::MoveUp(id) => self.reorder_task(id, -1),
+            TaskAction::MoveDown(id) => self.reorder_task(id, 1),
+            TaskAction::Delete(id) => {
                 if self.storage.delete_todo(id).unwrap_or(false) {
                     self.todos = self.storage.list_todos().unwrap_or_default();
-                    self.dirty = true;
                 }
             }
-            // Notes
-            UiAction::NoteNew => {
+        }
+    }
+
+    fn reorder_task(&mut self, id: i64, delta: isize) {
+        let Some(pos) = self.todos.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let target = pos as isize + delta;
+        if target < 0 || target as usize >= self.todos.len() {
+            return;
+        }
+        self.todos.swap(pos, target as usize);
+        let ids: Vec<i64> = self.todos.iter().map(|t| t.id).collect();
+        let _ = self.storage.reorder_todos(&ids);
+    }
+
+    fn handle_note_action(&mut self, action: NoteAction) {
+        match action {
+            NoteAction::New => {
                 self.flush_note();
                 let title = format!("Note {}", self.notes.len() + 1);
                 if let Ok(note) = self.storage.create_note(&title, "") {
                     let id = note.id;
                     self.notes.push(note);
-                    self.load_note_into_editor(id);
-                    self.set_focus(ActiveField::NoteBody);
+                    self.load_note(id);
                 }
             }
-            UiAction::NoteSelect(id) => {
+            NoteAction::Select(id) => {
                 if id != self.active_note_id {
                     self.flush_note();
-                    self.load_note_into_editor(id);
+                    self.load_note(id);
                 }
             }
-            UiAction::NoteDelete => {
+            NoteAction::Delete => {
                 if self.notes.len() > 1 {
-                    let deleting = self.active_note_id;
-                    let _ = self.storage.delete_note(deleting);
+                    let _ = self.storage.delete_note(self.active_note_id);
                     self.notes = self.storage.list_notes().unwrap_or_default();
                     if let Some(first_id) = self.notes.first().map(|n| n.id) {
-                        self.load_note_into_editor(first_id);
+                        self.load_note(first_id);
                     }
                 }
             }
-            UiAction::NoteFocusTitle => self.set_focus(ActiveField::NoteTitle),
-            UiAction::NoteFocusBody => self.set_focus(ActiveField::NoteBody),
-            // Reminders
-            UiAction::ReminderFocusTitle => self.set_focus(ActiveField::ReminderTitle),
-            UiAction::ReminderPreset(idx) => {
-                self.reminder_preset_idx = idx;
-                self.dirty = true;
+            NoteAction::Edited => {
+                self.note_dirty = true;
+                self.note_last_edit = Some(Instant::now());
             }
-            UiAction::ReminderRepeat(idx) => {
-                self.reminder_repeat_idx = idx;
-                self.dirty = true;
+        }
+        self.refresh_wake_flag();
+    }
+
+    fn handle_reminder_action(&mut self, action: ReminderAction) {
+        match action {
+            ReminderAction::Add => {
+                let title = self.reminder_title.trim().to_owned();
+                if title.is_empty() {
+                    return;
+                }
+                let mins = preset_minutes_for_index(self.reminder_preset_idx);
+                let trigger_at = (Local::now() + ChronoDuration::minutes(mins)).to_rfc3339();
+                let repeat = repeat_rule_for_index(self.reminder_repeat_idx);
+                if self
+                    .storage
+                    .add_reminder(&title, &trigger_at, repeat)
+                    .is_ok()
+                {
+                    self.reminder_title.clear();
+                    self.reminders = self.storage.list_reminders().unwrap_or_default();
+                }
             }
-            UiAction::ReminderAdd => self.submit_reminder(),
-            UiAction::ReminderToggle(id) => {
+            ReminderAction::Toggle(id) => {
                 if self.storage.toggle_reminder(id).is_ok() {
                     self.reminders = self.storage.list_reminders().unwrap_or_default();
-                    self.dirty = true;
                 }
             }
-            UiAction::ReminderDelete(id) => {
+            ReminderAction::Delete(id) => {
                 if self.storage.delete_reminder(id).unwrap_or(false) {
                     self.reminders = self.storage.list_reminders().unwrap_or_default();
-                    self.dirty = true;
                 }
             }
-            // Settings
-            UiAction::SettingsFocusPetName => self.set_focus(ActiveField::SettingsPetName),
-            UiAction::SettingsSavePetName => self.save_pet_name(now),
-            UiAction::SettingsToggleFullscreen => {
-                self.settings.hide_in_fullscreen = !self.settings.hide_in_fullscreen;
+        }
+    }
+
+    fn handle_settings_action(&mut self, action: SettingsAction) {
+        let now = Instant::now();
+        match action {
+            SettingsAction::SavePetName => {
+                let (ax, ay) = self
+                    .storage
+                    .get_pet_profile()
+                    .ok()
+                    .flatten()
+                    .map_or((-1, -1), |p| (p.anchor_x, p.anchor_y));
+                if let Ok(profile) = self
+                    .storage
+                    .upsert_pet_profile(&self.pet_name_input, ax, ay)
+                {
+                    self.pet_name = profile.name.clone();
+                    self.pet_name_input = profile.name;
+                    self.settings_saved_until = Some(now + Duration::from_secs(2));
+                }
+            }
+            SettingsAction::ToggleFullscreen(enabled) => {
+                self.settings.hide_in_fullscreen = enabled;
                 let _ = self.storage.save_app_settings(&self.settings);
                 self.settings_saved_until = Some(now + Duration::from_secs(2));
-                self.dirty = true;
             }
-            UiAction::SettingsIdleThreshold(secs) => {
+            SettingsAction::SetIdleThreshold(secs) => {
                 self.settings.idle_threshold_secs = secs;
                 let _ = self.storage.save_app_settings(&self.settings);
                 self.settings_saved_until = Some(now + Duration::from_secs(2));
-                self.dirty = true;
             }
-            UiAction::SettingsPomodoroPreset(idx) => {
+            SettingsAction::SetPomodoroPreset(idx) => {
                 if let Some((focus_m, short_m, long_m, _)) = POMODORO_PRESETS.get(idx as usize) {
                     self.settings.pomodoro_focus_secs = focus_m * 60;
                     self.settings.pomodoro_short_break_secs = short_m * 60;
                     self.settings.pomodoro_long_break_secs = long_m * 60;
                     let _ = self.storage.save_app_settings(&self.settings);
                     self.settings_saved_until = Some(now + Duration::from_secs(2));
-                    self.dirty = true;
                 }
             }
-            UiAction::SettingsBreakNudge(mins) => {
+            SettingsAction::SetBreakNudge(mins) => {
                 self.break_nudge_mins = mins;
                 let _ = self
                     .storage
                     .set_setting(KEY_BREAK_NUDGE_MINS, &mins.to_string());
                 self.settings_saved_until = Some(now + Duration::from_secs(2));
-                self.dirty = true;
             }
-            UiAction::SettingsToggleAutostart => {
-                let target = !self.autostart_enabled;
+            SettingsAction::ToggleAutostart(target) => {
                 if autostart::set_autostart_enabled(target).is_ok() {
                     self.autostart_enabled = target;
                     let _ = self
                         .storage
                         .set_setting(KEY_AUTOSTART_ENABLED, &target.to_string());
                     self.settings_saved_until = Some(now + Duration::from_secs(2));
-                    self.dirty = true;
                 }
             }
         }
-
-        if self.dirty {
-            if let Some(window) = self.window.as_ref() {
-                window.request_redraw();
-            }
-        }
-    }
-
-    fn poll_ipc(&mut self) {
-        let mut focus_tab = None;
-        if let Some(server) = self.ipc_server.as_ref() {
-            while let Some(msg) = server.try_recv() {
-                if let IpcMessage::FocusTab { tab } = msg {
-                    focus_tab = Some(tab);
-                }
-            }
-        }
-
-        if let Some(tab) = focus_tab {
-            self.flush_note();
-            self.active_tab = tab;
-            if tab == DashboardTab::ScreenTime {
-                self.refresh_stats();
-            }
-            self.dirty = true;
-            if let Some(window) = self.window.as_ref() {
-                window.set_minimized(false);
-                window.focus_window();
-                window.request_redraw();
-            }
-        }
-    }
-
-    fn render_frame(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        let (Some(window), Some(surface), Some(pixmap)) = (
-            self.window.as_ref(),
-            self.surface.as_mut(),
-            self.pixmap.as_mut(),
-        ) else {
-            return;
-        };
-
-        let size = window.inner_size();
-        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            return;
-        };
-
-        if pixmap.width() != w.get() || pixmap.height() != h.get() {
-            let Some(new_pm) = Pixmap::new(w.get(), h.get()) else {
-                return;
-            };
-            *pixmap = new_pm;
-        }
-        if surface.resize(w, h).is_err() {
-            return;
-        }
-
-        let scale = window.scale_factor();
-        let logical_w = size.width as f32 / scale as f32;
-        let logical_h = size.height as f32 / scale as f32;
-
-        pixmap.fill(Color::from_rgba8(
-            BG_CANVAS[0],
-            BG_CANVAS[1],
-            BG_CANVAS[2],
-            BG_CANVAS[3],
-        ));
-
-        let recent_sessions = self
-            .storage
-            .recent_pomodoro_sessions(10)
-            .unwrap_or_default();
-        let focus_data = FocusData {
-            phase: self.pomodoro.phase(),
-            remaining_secs: self.pomodoro.remaining().as_secs(),
-            is_running: self.pomodoro.is_running(),
-            progress: self.pomodoro.progress(),
-            completed_blocks: self.pomodoro.completed_focus_blocks(),
-            recent_sessions,
-        };
-        let saved_flash = self
-            .settings_saved_until
-            .is_some_and(|until| Instant::now() < until);
-
-        let mut canvas = UiCanvas::new(pixmap, scale);
-
-        // Sidebar panel (#173247).
-        canvas.fill_rounded_rect(0.0, 0.0, SIDEBAR_WIDTH, logical_h, 0.0, BG_CARD);
-        canvas.fill_rounded_rect(SIDEBAR_WIDTH - 1.0, 0.0, 1.0, logical_h, 0.0, BORDER_SUBTLE);
-
-        canvas.draw_text("DEXLET", 22.0, 22.0, 16.0, 2.2, ACCENT);
-        let subtitle = format!("COMPANION: {}", self.pet_name);
-        canvas.draw_text(&subtitle, 22.0, 44.0, 7.2, 1.1, TEXT_MUTED);
-
-        for (i, (tab, label)) in NAV_TABS.iter().enumerate() {
-            let active = self.active_tab == *tab;
-            let by = 78.0 + i as f32 * 44.0;
-            canvas.draw_button(
-                UiAction::SelectTab(*tab),
-                label,
-                16.0,
-                by,
-                SIDEBAR_WIDTH - 32.0,
-                34.0,
-                if active { ACCENT } else { BG_CANVAS },
-                if active { BG_CANVAS } else { TEXT_PRIMARY },
-                if active { ACCENT } else { BORDER_SUBTLE },
-            );
-        }
-
-        let cx = SIDEBAR_WIDTH + 28.0;
-        let cy = 24.0;
-        let cw = (logical_w - SIDEBAR_WIDTH - 56.0).max(200.0);
-        let ch = (logical_h - 48.0).max(200.0);
-
-        match self.active_tab {
-            DashboardTab::ScreenTime => {
-                draw_stats(&mut canvas, &self.stats_data, cx, cy, cw, ch);
-            }
-            DashboardTab::Pomodoro => {
-                draw_focus(&mut canvas, &focus_data, cx, cy, cw, ch);
-            }
-            DashboardTab::Todos => {
-                let data = TasksViewData {
-                    items: &self.todos,
-                    filter: self.task_filter,
-                    input_text: &self.task_input.text,
-                    input_focused: self.task_input.focused,
-                };
-                draw_tasks(&mut canvas, &data, cx, cy, cw, ch);
-            }
-            DashboardTab::Notepad => {
-                let data = NotesViewData {
-                    notes: &self.notes,
-                    active_note_id: self.active_note_id,
-                    title_text: &self.note_title_input.text,
-                    title_focused: self.note_title_input.focused,
-                    body_text: &self.note_body_input.text,
-                    body_focused: self.note_body_input.focused,
-                    dirty: self.note_dirty,
-                };
-                draw_notes(&mut canvas, &data, cx, cy, cw, ch);
-            }
-            DashboardTab::Reminders => {
-                let data = RemindersViewData {
-                    items: &self.reminders,
-                    title_text: &self.reminder_input.text,
-                    title_focused: self.reminder_input.focused,
-                    preset_idx: self.reminder_preset_idx,
-                    repeat_idx: self.reminder_repeat_idx,
-                };
-                draw_reminders(&mut canvas, &data, cx, cy, cw, ch);
-            }
-            DashboardTab::Settings => {
-                let data = SettingsViewData {
-                    pet_name_input: &self.pet_name_input.text,
-                    pet_name_focused: self.pet_name_input.focused,
-                    settings: &self.settings,
-                    break_nudge_mins: self.break_nudge_mins,
-                    autostart_enabled: self.autostart_enabled,
-                    saved_flash,
-                };
-                draw_settings(&mut canvas, &data, cx, cy, cw, ch);
-            }
-        }
-
-        self.hits = canvas.hits;
-        if let Ok(mut buffer) = surface.buffer_mut() {
-            blit_pixmap_to_buffer(pixmap, &mut buffer);
-            let _ = buffer.present();
-        }
-        self.dirty = false;
+        self.refresh_wake_flag();
     }
 }
 
-impl ApplicationHandler for DashboardApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+impl App for DashboardApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let prev_tab = self.active_tab;
 
-        let attrs = Window::default_attributes()
-            .with_title("Dexlet — Companion Dashboard")
-            .with_inner_size(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT))
-            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
-            .with_resizable(true);
+        ui.row().fill().children(|ui| {
+            // Clean elevated Aurora sidebar.
+            let sidebar = Style::column()
+                .w(200)
+                .h_fill()
+                .p(12)
+                .gap(4)
+                .bg(SURFACE_ELEVATED)
+                .border(1, HAIRLINE);
+            ui.container(sidebar).children(|ui| {
+                ui.column().px(8).pt(8).pb(14).gap(2).children(|ui| {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.icon(IconName::Sparkle).size(18).text_color(MINT);
+                        ui.heading("Dexlet").text_color(MINT);
+                    });
+                    ui.text(format_args!("Companion: {}", self.pet_name))
+                        .text_sm()
+                        .muted()
+                        .truncate();
+                });
 
-        let Ok(win) = event_loop.create_window(attrs) else {
-            eprintln!("dexlet-ui: failed to create dashboard window");
-            event_loop.exit();
-            return;
-        };
-        let win = Arc::new(win);
-
-        let Ok(context) = softbuffer::Context::new(Arc::clone(&win)) else {
-            eprintln!("dexlet-ui: failed to create softbuffer context");
-            event_loop.exit();
-            return;
-        };
-        let Ok(surface) = softbuffer::Surface::new(&context, Arc::clone(&win)) else {
-            eprintln!("dexlet-ui: failed to create softbuffer surface");
-            event_loop.exit();
-            return;
-        };
-        let size = win.inner_size();
-        let Some(pixmap) = Pixmap::new(size.width.max(1), size.height.max(1)) else {
-            eprintln!("dexlet-ui: failed to allocate pixmap");
-            event_loop.exit();
-            return;
-        };
-
-        self.window = Some(win);
-        self.surface = Some(surface);
-        self.pixmap = Some(pixmap);
-        self.dirty = true;
-        self.render_frame();
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        match event {
-            WindowEvent::CloseRequested => {
-                self.flush_note();
-                event_loop.exit();
-            }
-            WindowEvent::ModifiersChanged(mods) => {
-                self.modifiers = mods.state();
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.handle_key_press(event.logical_key);
-            }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.dirty = true;
-                if let Some(window) = self.window.as_ref() {
-                    window.request_redraw();
+                for (tab, label, icon) in NAV_ITEMS {
+                    ui.sidebar_item(&mut self.active_tab, tab, label).icon(icon);
                 }
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_local = (position.x, position.y);
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
-                let s = if scale.is_finite() && scale > 0.0 {
-                    scale as f32
-                } else {
-                    1.0
-                };
-                let lx = self.cursor_local.0 as f32 / s;
-                let ly = self.cursor_local.1 as f32 / s;
-                let clicked = self
-                    .hits
-                    .iter()
-                    .rev()
-                    .find(|hit| hit.contains(lx, ly))
-                    .map(|hit| hit.action);
-                if let Some(action) = clicked {
-                    self.handle_action(action);
-                } else if self.active_field != ActiveField::None {
-                    self.set_focus(ActiveField::None);
-                    if let Some(window) = self.window.as_ref() {
-                        window.request_redraw();
+            });
+
+            // Main view area.
+            ui.column()
+                .w_fill()
+                .h_fill()
+                .children(|ui| match self.active_tab {
+                    DashboardTab::ScreenTime => {
+                        if show_stats(ui, &mut self.stats_range, &self.stats_data) {
+                            self.stats_data.range = self.stats_range;
+                            self.refresh_stats();
+                        }
                     }
-                }
+                    DashboardTab::Pomodoro => {
+                        let recent_sessions = self
+                            .storage
+                            .recent_pomodoro_sessions(20)
+                            .unwrap_or_default();
+                        let data = FocusData {
+                            phase: self.pomodoro.phase(),
+                            remaining_secs: self.pomodoro.remaining().as_secs(),
+                            default_focus_secs: self.settings.pomodoro_focus_secs,
+                            is_running: self.pomodoro.is_running(),
+                            progress: f64::from(self.pomodoro.progress()),
+                            completed_blocks: self.pomodoro.completed_focus_blocks(),
+                            recent_sessions,
+                        };
+                        if let Some(action) = show_focus(ui, &data) {
+                            self.handle_focus_action(action);
+                        }
+                    }
+                    DashboardTab::Todos => {
+                        if let Some(action) =
+                            show_tasks(ui, &self.todos, &mut self.task_filter, &mut self.task_input)
+                        {
+                            self.handle_task_action(action);
+                        }
+                    }
+                    DashboardTab::Notepad => {
+                        if let Some(action) = show_notes(
+                            ui,
+                            &self.notes,
+                            self.active_note_id,
+                            &mut self.note_title,
+                            &mut self.note_body,
+                            self.note_dirty,
+                        ) {
+                            self.handle_note_action(action);
+                        }
+                    }
+                    DashboardTab::Reminders => {
+                        if let Some(action) = show_reminders(
+                            ui,
+                            &self.reminders,
+                            &mut self.reminder_title,
+                            &mut self.reminder_preset_idx,
+                            &mut self.reminder_repeat_idx,
+                        ) {
+                            self.handle_reminder_action(action);
+                        }
+                    }
+                    DashboardTab::Settings => {
+                        let saved_flash = self
+                            .settings_saved_until
+                            .is_some_and(|until| Instant::now() < until);
+                        if let Some(action) = show_settings(
+                            ui,
+                            &mut self.pet_name_input,
+                            &self.settings,
+                            self.break_nudge_mins,
+                            self.autostart_enabled,
+                            saved_flash,
+                        ) {
+                            self.handle_settings_action(action);
+                        }
+                    }
+                });
+        });
+
+        if self.active_tab != prev_tab {
+            self.flush_note();
+            if self.active_tab == DashboardTab::ScreenTime {
+                self.refresh_stats();
             }
-            WindowEvent::RedrawRequested => {
-                self.render_frame();
-            }
-            _ => {}
+            self.refresh_wake_flag();
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn close_requested(&mut self, _window: Window) -> bool {
+        self.flush_note();
+        true
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        self.ensure_background_workers(app);
         let now = Instant::now();
-        self.poll_ipc();
+
+        // Drain incoming IPC FocusTab requests from dexlet-overlay.
+        let mut requested_tab = None;
+        if let Some(rx) = self.ipc_rx.as_ref() {
+            while let Ok(msg) = rx.try_recv() {
+                if let IpcMessage::FocusTab { tab } = msg {
+                    requested_tab = Some(tab);
+                }
+            }
+        }
+        if let Some(tab) = requested_tab {
+            if tab != self.active_tab {
+                self.flush_note();
+                self.active_tab = tab;
+                if tab == DashboardTab::ScreenTime {
+                    self.refresh_stats();
+                }
+            }
+            app.focus_window(Window::MAIN);
+        }
+
+        // Advance active Pomodoro timer.
+        if self.pomodoro.is_running() {
+            if let Ok(Some(ev)) = self.pomodoro.tick(&self.storage, &self.settings) {
+                if ev.completed_phase == PomodoroPhase::Focus {
+                    self.send_task_complete();
+                }
+                self.broadcast_pomodoro_sync();
+            }
+        }
 
         // Debounced note autosave (500 ms after last keystroke).
         if self.note_dirty {
@@ -938,31 +700,14 @@ impl ApplicationHandler for DashboardApp {
             }
         }
 
+        // Clear Settings "Saved" flash badge.
         if let Some(until) = self.settings_saved_until {
             if now >= until {
                 self.settings_saved_until = None;
-                self.dirty = true;
             }
         }
 
-        if self.pomodoro.is_running() {
-            let prev_secs = self.pomodoro.remaining().as_secs();
-            if let Ok(Some(ev)) = self.pomodoro.tick(&self.storage, &self.settings) {
-                if ev.completed_phase == PomodoroPhase::Focus {
-                    let _ = send_ipc_message(
-                        DEFAULT_PIPE_NAME,
-                        &IpcMessage::TriggerReaction {
-                            reaction: PetReaction::TaskComplete,
-                        },
-                    );
-                }
-                self.broadcast_pomodoro_sync();
-                self.dirty = true;
-            } else if self.pomodoro.remaining().as_secs() != prev_secs {
-                self.dirty = true;
-            }
-        }
-
+        // Periodically refresh screen time stats while viewing Stats.
         if self.active_tab == DashboardTab::ScreenTime
             && now.saturating_duration_since(self.last_stats_refresh) >= DATA_REFRESH_INTERVAL
         {
@@ -970,13 +715,24 @@ impl ApplicationHandler for DashboardApp {
             self.refresh_stats();
         }
 
-        if self.dirty {
-            if let Some(window) = self.window.as_ref() {
-                window.request_redraw();
-            }
-        }
+        self.refresh_wake_flag();
 
-        self.next_poll = now + IPC_POLL_INTERVAL;
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_poll));
+        if app.windows().is_empty() {
+            self.flush_note();
+            app.quit();
+        }
+    }
+}
+
+impl Drop for DashboardApp {
+    fn drop(&mut self) {
+        self.flush_note();
+        self.wake_signal.stop();
+        if let Some(handle) = self.timer_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.ipc_thread.take() {
+            let _ = handle.join();
+        }
     }
 }

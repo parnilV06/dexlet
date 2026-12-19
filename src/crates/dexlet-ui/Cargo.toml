@@ -7,10 +7,9 @@ license.workspace = true
 
 [dependencies]
 chrono.workspace = true
+cpui.workspace = true
+cpui-icons.workspace = true
 dexlet-core.workspace = true
-softbuffer.workspace = true
-tiny-skia.workspace = true
-winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
