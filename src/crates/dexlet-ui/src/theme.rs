@@ -1,39 +1,86 @@
-//! Locked Aurora visual theme tokens, layout constants, and formatting helpers.
+//! Locked Aurora theme mapped onto `cpui::Theme`, plus formatting & filter helpers.
 
+use cpui::{Color, Theme};
 use dexlet_core::palette::{AURORA_MINT, ICE_MINT_MIST, MIDNIGHT_ABYSS, OCEANIC_SLATE};
+use dexlet_core::PomodoroSessionRecord;
 
-/// Primary dashboard canvas (`#061826`).
-pub const BG_CANVAS: [u8; 4] = MIDNIGHT_ABYSS;
+/// Convert a locked `[r, g, b, a]` palette token to `cpui::Color`.
+pub const fn rgba_color(c: [u8; 4]) -> Color {
+    Color {
+        r: c[0] as f32 / 255.0,
+        g: c[1] as f32 / 255.0,
+        b: c[2] as f32 / 255.0,
+        a: c[3] as f32 / 255.0,
+    }
+}
 
-/// Elevated cards and sidebar surface (`#173247`).
-pub const BG_CARD: [u8; 4] = OCEANIC_SLATE;
+/// Midnight Abyss (`#061826`) primary canvas.
+pub const MIDNIGHT: Color = rgba_color(MIDNIGHT_ABYSS);
 
-/// Primary interactive accent, active tabs, CTA buttons, and progress bars (`#2AEAB9`).
-pub const ACCENT: [u8; 4] = AURORA_MINT;
+/// Deep elevated card/sidebar surface (`#0C2131`) paired with Oceanic Slate (`#173247`).
+pub const SURFACE_ELEVATED: Color = Color::hex(0x0C2131);
 
-/// Primary typography color (`#CBEFEB`).
-pub const TEXT_PRIMARY: [u8; 4] = ICE_MINT_MIST;
+/// Oceanic Slate (`#173247`) raised controls & sidebar fill.
+pub const SLATE: Color = rgba_color(OCEANIC_SLATE);
 
-/// Muted secondary typography (Ice Mint Mist at reduced opacity).
-pub const TEXT_MUTED: [u8; 4] = [203, 239, 235, 165];
+/// Aurora Mint (`#2AEAB9`) primary accent.
+pub const MINT: Color = rgba_color(AURORA_MINT);
 
-/// Subtle hairline card border.
-pub const BORDER_SUBTLE: [u8; 4] = [42, 234, 185, 64];
+/// Ice Mint Mist (`#CBEFEB`) primary text.
+pub const MIST: Color = rgba_color(ICE_MINT_MIST);
 
-/// Default dashboard window width in logical pixels.
-pub const DEFAULT_WIDTH: f64 = 860.0;
+/// Soft desaturated slate-teal secondary text.
+pub const MUTED_TEXT: Color = Color::hex(0x89ABA8);
 
-/// Default dashboard window height in logical pixels.
-pub const DEFAULT_HEIGHT: f64 = 580.0;
+/// Subtle hairline border color.
+pub const HAIRLINE: Color = MINT.alpha(0.14);
 
-/// Minimum dashboard window width in logical pixels.
-pub const MIN_WIDTH: f64 = 720.0;
-
-/// Minimum dashboard window height in logical pixels.
-pub const MIN_HEIGHT: f64 = 480.0;
-
-/// Left navigation sidebar width in logical pixels.
-pub const SIDEBAR_WIDTH: f32 = 192.0;
+/// Build Dexlet's locked Aurora dark [`Theme`] for `cpui`.
+pub fn aurora_theme() -> Theme {
+    Theme {
+        background: MIDNIGHT,
+        foreground: MIST,
+        surface: SURFACE_ELEVATED,
+        muted: SLATE,
+        muted_foreground: MUTED_TEXT,
+        border: HAIRLINE,
+        border_strong: MINT.alpha(0.35),
+        accent: MINT,
+        accent_hover: Color::hex(0x52F0C8),
+        accent_active: Color::hex(0x1EC89E),
+        accent_foreground: MIDNIGHT,
+        switch_thumb_off: MIST,
+        secondary: SLATE,
+        secondary_foreground: MIST,
+        danger: Color::hex(0xEF6464),
+        danger_hover: Color::hex(0xF48181),
+        danger_active: Color::hex(0xD94B4B),
+        danger_foreground: MIDNIGHT,
+        success: MINT,
+        success_foreground: MIDNIGHT,
+        warning: Color::hex(0xE8C266),
+        warning_foreground: MIDNIGHT,
+        ring: MINT.alpha(0.38),
+        shadow: Color::hex(0x000000).alpha(0.38),
+        scrim: MIDNIGHT.alpha(0.70),
+        tooltip: SLATE,
+        tooltip_foreground: MIST,
+        selection: MINT.alpha(0.28),
+        font_size: 14.0,
+        font_size_sm: 12.0,
+        font_size_heading: 17.0,
+        font_size_title: 22.0,
+        radius_sm: 6.0,
+        radius: 8.0,
+        radius_lg: 12.0,
+        control_height_sm: 28.0,
+        control_height: 34.0,
+        control_height_lg: 40.0,
+        row_height: 34.0,
+        spacing: 8.0,
+        ..Theme::dark()
+    }
+}
 
 /// Format a duration in seconds as `Xh Ym`, `Ym`, or `Ys`.
 pub fn format_duration_hm(secs: u64) -> String {
@@ -61,11 +108,11 @@ pub fn format_mm_ss(secs: u64) -> String {
 }
 
 /// Compute a clamped `0.0..=1.0` ratio for `part / total`.
-pub fn percentage_ratio(part: u64, total: u64) -> f32 {
+pub fn percentage_ratio(part: u64, total: u64) -> f64 {
     if total == 0 {
         0.0
     } else {
-        (part as f32 / total as f32).clamp(0.0, 1.0)
+        (part as f64 / total as f64).clamp(0.0, 1.0)
     }
 }
 
@@ -76,6 +123,16 @@ pub fn format_percentage(part: u64, total: u64) -> String {
     }
     let pct = (percentage_ratio(part, total) * 100.0).round() as u64;
     format!("{pct}%")
+}
+
+/// Filter out noisy aborted micro-runs (`!completed && actual_secs < 10`) from
+/// the Focus Timer's Recent Sessions UI list without altering database rows.
+pub fn filter_recent_sessions(records: &[PomodoroSessionRecord]) -> Vec<PomodoroSessionRecord> {
+    records
+        .iter()
+        .filter(|r| r.completed || r.actual_secs >= 10)
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -105,5 +162,28 @@ mod tests {
         assert_eq!(format_percentage(1, 3), "33%");
         assert_eq!(format_percentage(2, 3), "67%");
         assert_eq!(format_percentage(150, 100), "100%");
+    }
+
+    #[test]
+    fn filter_recent_sessions_hides_aborted_micro_runs() {
+        let rec = |id: i64, completed: bool, actual_secs: u64| PomodoroSessionRecord {
+            id,
+            phase: "focus".to_owned(),
+            planned_secs: 1500,
+            actual_secs,
+            completed,
+            started_at: "2026-12-19T10:00:00+05:30".to_owned(),
+            ended_at: Some("2026-12-19T10:00:05+05:30".to_owned()),
+        };
+
+        let input = vec![
+            rec(1, false, 0),   // filtered
+            rec(2, false, 9),   // filtered
+            rec(3, false, 10),  // kept (>= 10s)
+            rec(4, true, 5),    // kept (completed)
+            rec(5, true, 1500), // kept
+        ];
+        let out = filter_recent_sessions(&input);
+        assert_eq!(out.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 4, 5]);
     }
 }

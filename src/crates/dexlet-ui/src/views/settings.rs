@@ -1,9 +1,10 @@
 //! Settings & pet customization view (`DashboardTab::Settings`).
 
+use cpui::{IconName, Ui};
+use dexlet_core::db::MAX_PET_NAME_LEN;
 use dexlet_core::AppSettings;
 
-use crate::render::{UiAction, UiCanvas};
-use crate::theme::{ACCENT, BG_CANVAS, BG_CARD, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
+use crate::views::{card_style, page_header};
 
 /// Pomodoro duration presets `(focus_mins, short_break_mins, long_break_mins)`.
 pub const POMODORO_PRESETS: [(u64, u64, u64, &str); 3] = [
@@ -12,190 +13,206 @@ pub const POMODORO_PRESETS: [(u64, u64, u64, &str); 3] = [
     (50, 10, 20, "50/10/20"),
 ];
 
-/// Snapshot rendered by [`draw_settings`].
-pub struct SettingsViewData<'a> {
-    pub pet_name_input: &'a str,
-    pub pet_name_focused: bool,
-    pub settings: &'a AppSettings,
-    pub break_nudge_mins: u64,
-    pub autostart_enabled: bool,
-    pub saved_flash: bool,
+/// Actions emitted from the Settings view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsAction {
+    SavePetName,
+    ToggleFullscreen(bool),
+    SetIdleThreshold(u64),
+    SetPomodoroPreset(u8),
+    SetBreakNudge(u64),
+    ToggleAutostart(bool),
 }
 
-/// Render the Settings view inside `(x, y, w, h)`.
-pub fn draw_settings(
-    canvas: &mut UiCanvas<'_>,
-    data: &SettingsViewData<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    _h: f32,
-) {
-    canvas.draw_text("SETTINGS", x, y + 4.0, 16.0, 2.0, TEXT_PRIMARY);
+/// Render the Settings view.
+#[allow(clippy::too_many_arguments)]
+pub fn show_settings(
+    ui: &mut Ui<'_>,
+    pet_name_input: &mut String,
+    settings: &AppSettings,
+    break_nudge_mins: u64,
+    autostart_enabled: bool,
+    saved_flash: bool,
+) -> Option<SettingsAction> {
+    let mut action = None;
 
-    if data.saved_flash {
-        canvas.draw_text_right("SAVED", x + w, y + 8.0, 8.5, 1.25, ACCENT);
-    }
+    ui.scroll().fill().p(24).gap(18).children(|ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                page_header(
+                    ui,
+                    "Settings",
+                    "Customize your companion identity, timers, and startup behavior",
+                );
+                if saved_flash {
+                    ui.badge("Saved").primary();
+                }
+            });
 
-    // 1. Pet Identity card.
-    let id_y = y + 38.0;
-    canvas.draw_card(x, id_y, w, 84.0, BG_CARD, BORDER_SUBTLE);
-    canvas.draw_text(
-        "PET NAME (MAX 24)",
-        x + 16.0,
-        id_y + 14.0,
-        8.0,
-        1.2,
-        TEXT_MUTED,
-    );
-    canvas.draw_input_box(
-        UiAction::SettingsFocusPetName,
-        data.pet_name_input,
-        "DEX",
-        data.pet_name_focused,
-        x + 16.0,
-        id_y + 34.0,
-        w - 132.0,
-        34.0,
-        BG_CANVAS,
-        TEXT_PRIMARY,
-        TEXT_MUTED,
-        BORDER_SUBTLE,
-        ACCENT,
-    );
-    canvas.draw_button(
-        UiAction::SettingsSavePetName,
-        "SAVE",
-        x + w - 104.0,
-        id_y + 34.0,
-        88.0,
-        34.0,
-        ACCENT,
-        BG_CANVAS,
-        ACCENT,
-    );
+        // 1. Pet Identity card.
+        ui.container(card_style()).children(|ui| {
+            ui.heading("Pet Identity");
+            ui.text("Shown in the companion sidebar (max 24 characters, defaults to Dex).")
+                .text_sm()
+                .muted();
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if ui
+                    .text_input(pet_name_input)
+                    .placeholder("Dex")
+                    .max_length(MAX_PET_NAME_LEN)
+                    .w_fill()
+                    .submitted()
+                {
+                    action = Some(SettingsAction::SavePetName);
+                }
+                if ui.button("Save").primary().icon(IconName::Save).clicked() {
+                    action = Some(SettingsAction::SavePetName);
+                }
+            });
+        });
 
-    // 2. Behavior & Timers card.
-    let cfg_y = id_y + 100.0;
-    canvas.draw_card(x, cfg_y, w, 286.0, BG_CARD, BORDER_SUBTLE);
+        // 2. Behavior & Timers card.
+        ui.container(card_style().gap(16)).children(|ui| {
+            ui.heading("Behavior & Timers");
 
-    // Row 1: Hide in fullscreen.
-    draw_toggle_row(
-        canvas,
-        "HIDE IN FULLSCREEN",
-        UiAction::SettingsToggleFullscreen,
-        data.settings.hide_in_fullscreen,
-        x,
-        cfg_y + 18.0,
-        w,
-    );
+            // Hide in fullscreen toggle.
+            let mut hide_fs = settings.hide_in_fullscreen;
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.column().gap(2).children(|ui| {
+                        ui.text("Hide in fullscreen").font_medium();
+                        ui.text("Pause overlay rendering during games and fullscreen video.")
+                            .text_sm()
+                            .muted();
+                    });
+                    if ui
+                        .switch(&mut hide_fs, "")
+                        .aria_label("Hide in fullscreen")
+                        .changed()
+                    {
+                        action = Some(SettingsAction::ToggleFullscreen(hide_fs));
+                    }
+                });
 
-    // Row 2: Idle sleep threshold.
-    let r2_y = cfg_y + 72.0;
-    canvas.draw_text(
-        "IDLE THRESHOLD",
-        x + 16.0,
-        r2_y + 8.0,
-        9.0,
-        1.25,
-        TEXT_PRIMARY,
-    );
-    let mut ix = x + w - (4.0 * 56.0 + 3.0 * 6.0 + 16.0);
-    for (secs, label) in [(120u64, "2M"), (180, "3M"), (300, "5M"), (600, "10M")] {
-        let active = data.settings.idle_threshold_secs == secs;
-        canvas.draw_button(
-            UiAction::SettingsIdleThreshold(secs),
-            label,
-            ix,
-            r2_y,
-            56.0,
-            28.0,
-            if active { ACCENT } else { BG_CANVAS },
-            if active { BG_CANVAS } else { TEXT_PRIMARY },
-            if active { ACCENT } else { BORDER_SUBTLE },
-        );
-        ix += 62.0;
-    }
+            // Idle sleep threshold.
+            let mut idle_secs = settings.idle_threshold_secs;
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(12)
+                .children(|ui| {
+                    ui.column().gap(2).children(|ui| {
+                        ui.text("Idle sleep threshold").font_medium();
+                        ui.text("Pause screen-time tracking after inactivity.")
+                            .text_sm()
+                            .muted();
+                    });
+                    let changed = ui
+                        .segmented(&mut idle_secs)
+                        .small()
+                        .aria_label("Idle sleep threshold")
+                        .children(|group| {
+                            group.item(120u64, "2m");
+                            group.item(180u64, "3m");
+                            group.item(300u64, "5m");
+                            group.item(600u64, "10m");
+                        });
+                    if changed {
+                        action = Some(SettingsAction::SetIdleThreshold(idle_secs));
+                    }
+                });
 
-    // Row 3: Pomodoro durations.
-    let r3_y = cfg_y + 126.0;
-    canvas.draw_text(
-        "POMODORO PRESET",
-        x + 16.0,
-        r3_y + 8.0,
-        9.0,
-        1.25,
-        TEXT_PRIMARY,
-    );
-    let mut px = x + w - (3.0 * 88.0 + 2.0 * 6.0 + 16.0);
-    let current_focus_mins = data.settings.pomodoro_focus_secs / 60;
-    for (idx, (focus_m, _, _, label)) in POMODORO_PRESETS.iter().enumerate() {
-        let active = current_focus_mins == *focus_m;
-        canvas.draw_button(
-            UiAction::SettingsPomodoroPreset(idx as u8),
-            label,
-            px,
-            r3_y,
-            88.0,
-            28.0,
-            if active { ACCENT } else { BG_CANVAS },
-            if active { BG_CANVAS } else { TEXT_PRIMARY },
-            if active { ACCENT } else { BORDER_SUBTLE },
-        );
-        px += 94.0;
-    }
+            // Pomodoro durations preset.
+            let current_focus_mins = settings.pomodoro_focus_secs / 60;
+            let mut preset_idx: u8 = POMODORO_PRESETS
+                .iter()
+                .position(|(f, _, _, _)| *f == current_focus_mins)
+                .unwrap_or(0) as u8;
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(12)
+                .children(|ui| {
+                    ui.column().gap(2).children(|ui| {
+                        ui.text("Pomodoro durations").font_medium();
+                        ui.text("Focus / Short Break / Long Break (minutes).")
+                            .text_sm()
+                            .muted();
+                    });
+                    let changed = ui
+                        .segmented(&mut preset_idx)
+                        .small()
+                        .aria_label("Pomodoro durations")
+                        .children(|group| {
+                            for (idx, (_, _, _, label)) in POMODORO_PRESETS.iter().enumerate() {
+                                group.item(idx as u8, *label);
+                            }
+                        });
+                    if changed {
+                        action = Some(SettingsAction::SetPomodoroPreset(preset_idx));
+                    }
+                });
 
-    // Row 4: Break / hydration nudge.
-    let r4_y = cfg_y + 180.0;
-    canvas.draw_text("BREAK NUDGE", x + 16.0, r4_y + 8.0, 9.0, 1.25, TEXT_PRIMARY);
-    let mut bx = x + w - (4.0 * 56.0 + 3.0 * 6.0 + 16.0);
-    for (mins, label) in [(0u64, "OFF"), (30, "30M"), (45, "45M"), (60, "60M")] {
-        let active = data.break_nudge_mins == mins;
-        canvas.draw_button(
-            UiAction::SettingsBreakNudge(mins),
-            label,
-            bx,
-            r4_y,
-            56.0,
-            28.0,
-            if active { ACCENT } else { BG_CANVAS },
-            if active { BG_CANVAS } else { TEXT_PRIMARY },
-            if active { ACCENT } else { BORDER_SUBTLE },
-        );
-        bx += 62.0;
-    }
+            // Break / hydration nudge.
+            let mut nudge = break_nudge_mins;
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(12)
+                .children(|ui| {
+                    ui.column().gap(2).children(|ui| {
+                        ui.text("Break / hydration nudge").font_medium();
+                        ui.text("Remind yourself to stretch during long streaks.")
+                            .text_sm()
+                            .muted();
+                    });
+                    let changed = ui
+                        .segmented(&mut nudge)
+                        .small()
+                        .aria_label("Break nudge")
+                        .children(|group| {
+                            group.item(0u64, "Off");
+                            group.item(30u64, "30m");
+                            group.item(45u64, "45m");
+                            group.item(60u64, "60m");
+                        });
+                    if changed {
+                        action = Some(SettingsAction::SetBreakNudge(nudge));
+                    }
+                });
 
-    // Row 5: Start at Windows login.
-    draw_toggle_row(
-        canvas,
-        "START AT WINDOWS LOGIN",
-        UiAction::SettingsToggleAutostart,
-        data.autostart_enabled,
-        x,
-        cfg_y + 234.0,
-        w,
-    );
-}
+            // Windows login autostart toggle.
+            let mut auto = autostart_enabled;
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.column().gap(2).children(|ui| {
+                        ui.text("Start at Windows login").font_medium();
+                        ui.text("Launch Dexlet overlay automatically on sign-in.")
+                            .text_sm()
+                            .muted();
+                    });
+                    if ui
+                        .switch(&mut auto, "")
+                        .aria_label("Start at Windows login")
+                        .changed()
+                    {
+                        action = Some(SettingsAction::ToggleAutostart(auto));
+                    }
+                });
+        });
+    });
 
-fn draw_toggle_row(
-    canvas: &mut UiCanvas<'_>,
-    label: &str,
-    action: UiAction,
-    enabled: bool,
-    x: f32,
-    y: f32,
-    w: f32,
-) {
-    canvas.draw_text(label, x + 16.0, y + 8.0, 9.0, 1.25, TEXT_PRIMARY);
-    canvas.draw_button(
-        action,
-        if enabled { "ON" } else { "OFF" },
-        x + w - 84.0,
-        y,
-        68.0,
-        28.0,
-        if enabled { ACCENT } else { BG_CANVAS },
-        if enabled { BG_CANVAS } else { TEXT_MUTED },
-        if enabled { ACCENT } else { BORDER_SUBTLE },
-    );
+    action
 }
