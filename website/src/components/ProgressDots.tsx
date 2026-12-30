@@ -8,6 +8,7 @@ const RAIL_ITEMS = [
   { id: "reminders", label: "Reminders" },
   { id: "specs", label: "Specs" },
   { id: "docs", label: "Docs" },
+  { id: "open-source", label: "Open Source" },
   { id: "download", label: "Download" },
 ];
 
@@ -15,7 +16,7 @@ export function ProgressDots({ activeSection }: { activeSection: string }) {
   return (
     <aside
       aria-label="Section navigation"
-      className="fixed right-6 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-end gap-3 lg:flex"
+      className="fixed right-5 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-end gap-2.5 lg:flex"
     >
       {RAIL_ITEMS.map((item) => {
         const isActive = activeSection === item.id;

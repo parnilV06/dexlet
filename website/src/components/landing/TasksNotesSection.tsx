@@ -2,6 +2,7 @@
 
 import { Check } from "lucide-react";
 import { useRef, useState } from "react";
+import { RevealOnView } from "./RevealOnView";
 
 interface TaskItem {
   id: number;
@@ -78,29 +79,33 @@ export function TasksNotesSection({ onTaskCompleted }: { onTaskCompleted: () => 
   };
 
   return (
-    <section id="tasks" data-section="tasks" className="px-6 py-24 lg:py-32">
-      <div className="mx-auto grid max-w-[1140px] items-center gap-10 lg:grid-cols-12 lg:gap-12">
+    <section
+      id="tasks"
+      data-section="tasks"
+      className="snap-section flex min-h-[100dvh] items-center px-6 pb-8 pt-20 lg:h-[100dvh]"
+    >
+      <RevealOnView className="mx-auto grid w-full max-w-[1100px] items-center gap-8 lg:grid-cols-12 lg:gap-10">
         <div className="order-1 flex flex-col items-center justify-center lg:col-span-5">
-          <div id="anchor-tasks" className="mascot-slot flex w-full max-w-[280px] items-center justify-center" />
+          <div id="anchor-tasks" className="mascot-slot flex w-full max-w-[260px] items-center justify-center" />
           <p className="mt-2 text-[12px] text-[#8AA0AE]/75">Check a task to make Dexlet celebrate</p>
         </div>
 
-        <div className="order-2 space-y-7 lg:col-span-7">
-          <div className="max-w-[520px] space-y-3">
-            <p className="text-[12px] font-medium uppercase tracking-[0.14em] text-[#2AEAB9]/85">
+        <div className="order-2 space-y-5 lg:col-span-7">
+          <div className="max-w-[520px] space-y-2">
+            <p className="text-[11.5px] font-medium uppercase tracking-[0.14em] text-[#2AEAB9]/85">
               Tasks &amp; Notes
             </p>
-            <h2 className="text-[32px] font-semibold leading-[1.1] tracking-[-0.03em] text-[#E9F5F2] sm:text-[40px]">
+            <h2 className="text-[28px] font-semibold leading-[1.1] tracking-[-0.03em] text-[#E9F5F2] sm:text-[36px]">
               Quick capture with instant delight.
             </h2>
-            <p className="text-[15.5px] leading-[1.6] text-[#8AA0AE]">
+            <p className="text-[14.5px] leading-[1.55] text-[#8AA0AE]">
               Check off a priority and Dexlet immediately celebrates with a happy hop and mint
               sparkles. Flip to Notes to browse your saved list or edit in place with automatic
               saving.
             </p>
           </div>
 
-          <div className="glass-card w-full max-w-[430px] space-y-4 p-5">
+          <div className="glass-card w-full max-w-[420px] space-y-3.5 p-5">
             <div className="flex items-center justify-between">
               <div className="seg-track">
                 <button
@@ -133,7 +138,7 @@ export function TasksNotesSection({ onTaskCompleted }: { onTaskCompleted: () => 
                     key={task.id}
                     type="button"
                     onClick={() => toggleTask(task.id)}
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-white/[0.05] bg-white/[0.03] p-3 text-left transition hover:bg-white/[0.06]"
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-white/[0.05] bg-white/[0.03] p-2.5 text-left transition hover:bg-white/[0.06]"
                   >
                     <span
                       className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
@@ -164,7 +169,7 @@ export function TasksNotesSection({ onTaskCompleted }: { onTaskCompleted: () => 
                       setActiveNoteId(n.id);
                       setNoteView("editor");
                     }}
-                    className="w-full cursor-pointer rounded-xl border border-white/[0.05] bg-white/[0.03] p-3 text-left transition hover:bg-white/[0.06]"
+                    className="w-full cursor-pointer rounded-xl border border-white/[0.05] bg-white/[0.03] p-2.5 text-left transition hover:bg-white/[0.06]"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-[13px] font-semibold text-[#E9F5F2]">
@@ -177,7 +182,7 @@ export function TasksNotesSection({ onTaskCompleted }: { onTaskCompleted: () => 
                 ))}
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <button
                     type="button"
@@ -199,14 +204,14 @@ export function TasksNotesSection({ onTaskCompleted }: { onTaskCompleted: () => 
                   aria-label="Note title"
                   value={activeNote.title}
                   onChange={(e) => updateActiveNote({ title: e.target.value })}
-                  className="w-full rounded-xl border border-white/10 bg-[#040e17]/75 px-3 py-2 text-[13.5px] font-semibold text-[#E9F5F2] focus:border-[#2AEAB9]/50 focus:outline-none"
+                  className="w-full rounded-xl border border-white/10 bg-[#040e17]/75 px-3 py-1.5 text-[13px] font-semibold text-[#E9F5F2] focus:border-[#2AEAB9]/50 focus:outline-none"
                 />
                 <textarea
-                  rows={4}
+                  rows={3}
                   aria-label="Note body"
                   value={activeNote.body}
                   onChange={(e) => updateActiveNote({ body: e.target.value })}
-                  className="w-full resize-none rounded-xl border border-white/10 bg-[#040e17]/75 px-3 py-2.5 text-[13px] leading-relaxed text-[#CBEFEB]/90 focus:border-[#2AEAB9]/50 focus:outline-none"
+                  className="w-full resize-none rounded-xl border border-white/10 bg-[#040e17]/75 px-3 py-2 text-[12.5px] leading-relaxed text-[#CBEFEB]/90 focus:border-[#2AEAB9]/50 focus:outline-none"
                 />
                 <div className="tabular flex items-center justify-between text-[11px] text-[#8AA0AE]">
                   <span>
@@ -218,7 +223,7 @@ export function TasksNotesSection({ onTaskCompleted }: { onTaskCompleted: () => 
             )}
           </div>
         </div>
-      </div>
+      </RevealOnView>
     </section>
   );
 }

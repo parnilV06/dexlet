@@ -1,31 +1,38 @@
 "use client";
 
 import { ChevronDown, Download } from "lucide-react";
-import { forwardRef } from "react";
 
 interface HeroSectionProps {
   beat1Ref: React.RefObject<HTMLDivElement | null>;
   beat2Ref: React.RefObject<HTMLDivElement | null>;
+  beat2ActionsRef: React.RefObject<HTMLDivElement | null>;
   scrollCueRef: React.RefObject<HTMLDivElement | null>;
   onOpenDownload: () => void;
 }
 
-export const HeroSection = forwardRef<HTMLElement, HeroSectionProps>(function HeroSection(
-  { beat1Ref, beat2Ref, scrollCueRef, onOpenDownload },
-  ref,
-) {
+export function HeroSection({
+  beat1Ref,
+  beat2Ref,
+  beat2ActionsRef,
+  scrollCueRef,
+  onOpenDownload,
+}: HeroSectionProps) {
   return (
-    <section id="hero" ref={ref} data-section="hero" className="relative h-[230vh]">
-      <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center overflow-hidden px-6">
+    <section id="hero" data-section="hero" className="relative h-[170vh]">
+      {/* Subtle proximity snap stops for Beat 1 (top) and Beat 2 (scrolled once) */}
+      <div className="snap-section pointer-events-none absolute top-0 left-0 h-px w-px" aria-hidden="true" />
+      <div className="snap-section pointer-events-none absolute top-[68vh] left-0 h-px w-px" aria-hidden="true" />
+
+      <div className="sticky top-0 flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden px-6">
         {/* Rolling Aurora Mint Bottom Fog */}
-        <div className="fog-layer" style={{ height: "44%" }} aria-hidden="true">
+        <div className="fog-layer" style={{ height: "42%" }} aria-hidden="true">
           <div className="fog-blob b1" style={{ left: "24%", bottom: "-40%", width: "64vw" }} />
           <div className="fog-blob b2" style={{ left: "4%", bottom: "-44%", width: "52vw" }} />
           <div className="fog-blob b3" style={{ right: "0%", bottom: "-42%", width: "48vw" }} />
-          <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#040d15] via-[#040d15]/55 to-transparent" />
+          <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#040d15] via-[#040d15]/55 to-transparent" />
         </div>
 
-        {/* Beat 1: Monumental "Meet Dexlet" layered behind/above giant centered 3D mascot */}
+        {/* Beat 1: Monumental "Meet Dexlet" layered behind giant centered 3D mascot */}
         <div
           ref={beat1Ref}
           className="hero-beat pointer-events-none absolute inset-x-0 top-[14vh] z-10 flex select-none flex-col items-center px-4 text-center sm:top-[15vh]"
@@ -33,19 +40,25 @@ export const HeroSection = forwardRef<HTMLElement, HeroSectionProps>(function He
           <h1 className="hero-wordmark whitespace-nowrap">Meet Dexlet</h1>
         </div>
 
-        {/* Beat 2: Clean single-line description + subtle actions */}
+        {/* Beat 2: Clean headline + subtitle + CTAs positioned cleanly ABOVE the mascot hit area.
+            Notice: parent stays pointer-events-none, and beat2ActionsRef toggles pointer-events
+            in JS strictly when opacity > 0.65 so invisible buttons can NEVER intercept mascot clicks. */}
         <div
           ref={beat2Ref}
-          className="hero-beat pointer-events-none absolute inset-x-0 top-[15vh] z-30 flex flex-col items-center px-4 text-center opacity-0 sm:top-[17vh]"
+          className="hero-beat pointer-events-none absolute inset-x-0 top-[12vh] z-30 flex flex-col items-center px-4 text-center opacity-0 sm:top-[13vh]"
         >
-          <h2 className="max-w-[920px] text-[clamp(2rem,5.2vw,4.25rem)] font-bold leading-[1.06] tracking-[-0.035em] text-[#E9F5F2]">
+          <h2 className="max-w-[860px] text-[clamp(1.9rem,4.6vw,3.75rem)] font-bold leading-[1.06] tracking-[-0.035em] text-[#E9F5F2]">
             Your quiet Windows companion.
           </h2>
-          <p className="mt-3 max-w-[600px] text-[15px] leading-[1.55] text-[#8EA3B0] sm:text-[17px]">
+          <p className="mt-2.5 max-w-[580px] text-[14.5px] leading-[1.55] text-[#8EA3B0] sm:text-[16.5px]">
             Focus, tasks, notes, reminders, and screen time&mdash;attached directly to your pet.
             Zero GPU.
           </p>
-          <div className="pointer-events-auto mt-5 flex flex-wrap items-center justify-center gap-3">
+          <div
+            ref={beat2ActionsRef}
+            style={{ pointerEvents: "none" }}
+            className="mt-4 flex flex-wrap items-center justify-center gap-3"
+          >
             <button
               type="button"
               onClick={onOpenDownload}
@@ -60,19 +73,16 @@ export const HeroSection = forwardRef<HTMLElement, HeroSectionProps>(function He
           </div>
         </div>
 
-        {/* Centered Hero Mascot Anchor Slot */}
-        <div
-          id="anchor-hero"
-          className="pointer-events-none relative mt-[18vh] flex h-[360px] w-full max-w-[460px] items-end justify-center sm:mt-[20vh] sm:h-[420px]"
-        >
-          <div className="absolute bottom-6 left-1/2 h-[68px] w-[320px] -translate-x-1/2 rounded-full bg-[#2AEAB9]/22 blur-2xl" />
-          <div className="absolute bottom-11 left-1/2 h-[2px] w-[230px] -translate-x-1/2 bg-gradient-to-r from-transparent via-[#2AEAB9]/40 to-transparent" />
+        {/* Floor glow centered cleanly under hero mascot */}
+        <div className="pointer-events-none absolute bottom-[12vh] left-1/2 -translate-x-1/2">
+          <div className="h-[58px] w-[280px] rounded-full bg-[#2AEAB9]/22 blur-2xl" />
+          <div className="mx-auto -mt-5 h-[2px] w-[190px] bg-gradient-to-r from-transparent via-[#2AEAB9]/42 to-transparent" />
         </div>
 
         {/* Whisper-quiet bottom scroll indicator */}
         <div
           ref={scrollCueRef}
-          className="pointer-events-none absolute bottom-6 left-1/2 z-20 -translate-x-1/2 transition-opacity duration-300"
+          className="pointer-events-none absolute bottom-5 left-1/2 z-20 -translate-x-1/2 transition-opacity duration-300"
         >
           <div className="scroll-cue flex h-7 w-7 items-center justify-center rounded-full border border-[#CBEFEB]/15 bg-[#0A1622]/55 text-[#CBEFEB]/70">
             <ChevronDown className="h-3.5 w-3.5" />
@@ -81,4 +91,4 @@ export const HeroSection = forwardRef<HTMLElement, HeroSectionProps>(function He
       </div>
     </section>
   );
-});
+}

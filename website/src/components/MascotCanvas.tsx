@@ -10,7 +10,6 @@ import {
   type Particle,
 } from "@/lib/mascot3d";
 import { Spring } from "@/lib/spring";
-import { useMotion } from "./MotionContext";
 
 export interface MascotHandle {
   celebrate: () => void;
@@ -43,6 +42,7 @@ const SECTION_IDS = [
   "reminders",
   "specs",
   "docs",
+  "open-source",
   "download",
 ];
 
@@ -57,13 +57,10 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
   },
   ref,
 ) {
-  const { calmMode } = useMotion();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const badgeRef = useRef<HTMLDivElement | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Keep latest reactive props in refs for the 60fps rAF loop
-  const calmRef = useRef(calmMode);
   const reminderModeRef = useRef(reminderMode);
   const simulatedHiddenRef = useRef(simulatedHidden);
   const callbacksRef = useRef({
@@ -73,9 +70,6 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
     onGlideStart,
   });
 
-  useEffect(() => {
-    calmRef.current = calmMode;
-  }, [calmMode]);
   useEffect(() => {
     reminderModeRef.current = reminderMode;
   }, [reminderMode]);
@@ -165,18 +159,18 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
     resize();
     window.addEventListener("resize", resize);
 
-    const posX = new Spring(vw * 0.5, 130, 20);
-    const posY = new Spring(-160, 120, 18);
-    const sizeS = new Spring(vw >= 1024 ? 330 : 210, 130, 20);
-    const rotX = new Spring(0.14, 150, 18);
-    const rotY = new Spring(-0.18, 150, 18);
+    const posX = new Spring(vw * 0.5, 140, 22);
+    const posY = new Spring(vh * 0.52, 130, 20);
+    const sizeS = new Spring(vw >= 1024 ? 300 : 200, 140, 22);
+    const rotX = new Spring(0.12, 150, 18);
+    const rotY = new Spring(-0.16, 150, 18);
     const rotZ = new Spring(0, 180, 20);
     const hopSpring = new Spring(0, 260, 16);
     const squashSpring = new Spring(0, 240, 15);
     const gazeX = new Spring(0, 180, 20);
     const gazeY = new Spring(0, 180, 20);
     const gazeBoost = new Spring(0, 140, 18);
-    const heroBeatProgress = new Spring(0, 160, 24);
+    const heroBeatProgress = new Spring(0, 240, 28);
     const mascotOpacity = new Spring(1, 160, 22);
     const propHeadphones = new Spring(0, 140, 22);
     const propWater = new Spring(0, 140, 22);
@@ -232,7 +226,7 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
       if (target?.closest("button, a, input, textarea, nav, aside, [role='dialog']")) return;
       const dx = e.clientX - posX.value;
       const dy = e.clientY - posY.value;
-      const hitR = sizeS.value * 0.5;
+      const hitR = sizeS.value * 0.52;
       if (dx * dx + dy * dy <= hitR * hitR) {
         const next = EXPR_CYCLE[exprIdx % EXPR_CYCLE.length];
         exprIdx++;
@@ -261,7 +255,7 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
       }
       heroBeatProgress.set(rawHeroP);
 
-      const mid = vh * 0.45;
+      const mid = vh * 0.48;
       let current = "hero";
       for (const id of SECTION_IDS) {
         const el = document.getElementById(id);
@@ -281,20 +275,21 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
 
       const isDesktop = vw >= 1024;
       if (current === "hero") {
-        const bp = Math.max(0, Math.min(1, (rawHeroP - 0.28) / 0.34));
+        // Crossfade smoothly into Beat 2 while dropping the mascot cleanly BELOW Beat 2's buttons
+        const bp = Math.max(0, Math.min(1, (rawHeroP - 0.24) / 0.36));
         return {
           current,
           x: vw * 0.5,
-          y: vh * (isDesktop ? 0.56 + bp * 0.08 : 0.58 + bp * 0.06),
-          size: isDesktop ? 330 - bp * 32 : 210 - bp * 18,
+          y: vh * (isDesktop ? 0.61 + bp * 0.08 : 0.61 + bp * 0.08),
+          size: isDesktop ? 290 - bp * 54 : 196 - bp * 26,
         };
       }
       const slotMap: Record<string, { id: string; ds: number; ms: number }> = {
-        features: { id: "anchor-features", ds: 150, ms: 120 },
-        focus: { id: "anchor-focus", ds: 152, ms: 120 },
-        tasks: { id: "anchor-tasks", ds: 148, ms: 118 },
+        features: { id: "anchor-features", ds: 152, ms: 118 },
+        focus: { id: "anchor-focus", ds: 152, ms: 118 },
+        tasks: { id: "anchor-tasks", ds: 148, ms: 116 },
         reminders: { id: "anchor-reminders", ds: 150, ms: 118 },
-        download: { id: "anchor-download", ds: 196, ms: 155 },
+        download: { id: "anchor-download", ds: 170, ms: 136 },
       };
       const slot = slotMap[current];
       if (slot) {
@@ -309,11 +304,12 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
           };
         }
       }
+      // Specs, Docs, Open Source: quietly dock bottom-right like the real Windows desktop pet
       return {
         current,
         x: vw - (isDesktop ? 105 : 64),
-        y: vh - (isDesktop ? 88 : 68),
-        size: isDesktop ? 82 : 64,
+        y: vh - (isDesktop ? 84 : 64),
+        size: isDesktop ? 84 : 64,
       };
     };
 
@@ -326,10 +322,9 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
       lastTime = now;
       elapsed += dt;
 
-      const calm = calmRef.current;
       const target = getTargetAnchor();
 
-      if (!landingTriggered && elapsed > 0.55) {
+      if (!landingTriggered && elapsed > 0.5) {
         landingTriggered = true;
         landingRipple = 0.01;
         squashSpring.vel += 1.4;
@@ -356,7 +351,7 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
           posX.set(rightBound + (leftBound - rightBound) * ease);
           posY.set(bottomY - Math.sin(k * Math.PI * 3) * 14);
           rotZ.set(-0.12);
-          if (!calm && Math.random() < 0.35) {
+          if (Math.random() < 0.35) {
             particles.push({
               x: posX.value + 16,
               y: posY.value + 6,
@@ -394,8 +389,8 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
       const dy = mouseY - posY.value;
       const normX = Math.max(-1, Math.min(1, dx / (vw * 0.38)));
       const normY = Math.max(-1, Math.min(1, dy / (vh * 0.38)));
-      rotY.set(normX * (isHovering ? 0.38 : 0.24));
-      rotX.set(-normY * (isHovering ? 0.24 : 0.14) + 0.05);
+      rotY.set(normX * (isHovering ? 0.36 : 0.22));
+      rotX.set(-normY * (isHovering ? 0.22 : 0.13) + 0.04);
       gazeX.set(normX * 1.0 + gazeBoost.value);
       gazeY.set(normY * 0.65);
 
@@ -414,23 +409,24 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
       }
       if (blinkState > 0) blinkState -= dt;
 
-      posX.step(dt, calm);
-      posY.step(dt, calm);
-      sizeS.step(dt, calm);
-      rotX.step(dt, calm);
-      rotY.step(dt, calm);
-      rotZ.step(dt, calm);
-      hopSpring.step(dt, calm);
-      squashSpring.step(dt, calm);
-      gazeX.step(dt, calm);
-      gazeY.step(dt, calm);
-      gazeBoost.step(dt, calm);
-      propHeadphones.step(dt, calm);
-      propWater.step(dt, calm);
-      propBreak.step(dt, calm);
-      heroBeatProgress.step(dt, calm);
+      // Always silky spring physics
+      posX.step(dt, false);
+      posY.step(dt, false);
+      sizeS.step(dt, false);
+      rotX.step(dt, false);
+      rotY.step(dt, false);
+      rotZ.step(dt, false);
+      hopSpring.step(dt, false);
+      squashSpring.step(dt, false);
+      gazeX.step(dt, false);
+      gazeY.step(dt, false);
+      gazeBoost.step(dt, false);
+      propHeadphones.step(dt, false);
+      propWater.step(dt, false);
+      propBreak.step(dt, false);
+      heroBeatProgress.step(dt, false);
       mascotOpacity.set(simulatedHiddenRef.current && target.current === "specs" ? 0.16 : 1);
-      mascotOpacity.step(dt, calm);
+      mascotOpacity.step(dt, false);
 
       callbacksRef.current.onHeroProgressChange(heroBeatProgress.value);
       callbacksRef.current.onPositionTick(
@@ -443,7 +439,7 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
         badgeRef.current.style.top = `${posY.value + sizeS.value * 0.54}px`;
       }
 
-      const hoverBob = calm ? 0 : Math.sin(elapsed * 2.0) * (sizeS.value * 0.025);
+      const hoverBob = Math.sin(elapsed * 2.0) * (sizeS.value * 0.022);
       renderMascotFrame(
         ctx,
         {
@@ -462,7 +458,6 @@ export const MascotCanvas = forwardRef<MascotHandle, MascotCanvasProps>(function
           gazeY: gazeY.value,
           opacity: mascotOpacity.value,
           elapsed,
-          calmMode: calm,
           isHovering,
           blinkOpen: blinkState <= 0,
           expression: eng.activeExpr,

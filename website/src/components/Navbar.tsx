@@ -4,8 +4,6 @@ import { Download } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { DexletMark } from "./DexletMark";
-import { useMotion } from "./MotionContext";
-import { useToast } from "./Toast";
 
 interface NavbarProps {
   activeSection?: string;
@@ -15,8 +13,6 @@ interface NavbarProps {
 export function Navbar({ activeSection, onOpenDownload }: NavbarProps) {
   const pathname = usePathname();
   const isDocsRoute = pathname.startsWith("/docs");
-  const { calmMode, toggleMotion } = useMotion();
-  const { showToast } = useToast();
 
   const featuresActive =
     !isDocsRoute &&
@@ -27,23 +23,17 @@ export function Navbar({ activeSection, onOpenDownload }: NavbarProps) {
   const specsActive = !isDocsRoute && activeSection === "specs";
   const docsActive = isDocsRoute || activeSection === "docs";
 
-  const handleToggleMotion = () => {
-    const nextCalm = !calmMode;
-    toggleMotion();
-    showToast(nextCalm ? "Calm motion enabled" : "Spring physics enabled");
-  };
-
   return (
-    <header className="pointer-events-none fixed top-[18px] left-0 right-0 z-40 flex justify-center px-4">
+    <header className="pointer-events-none fixed top-[16px] left-0 right-0 z-40 flex justify-center px-4">
       <nav
         aria-label="Primary navigation"
-        className="glass-pill pointer-events-auto flex h-12 max-w-[920px] items-center gap-2 px-2.5 sm:gap-5 sm:px-3.5"
+        className="glass-pill pointer-events-auto flex h-12 w-full max-w-[600px] items-center justify-between gap-3 px-2.5 sm:px-4"
       >
         <Link
           href={isDocsRoute ? "/" : "/#hero"}
-          className="flex items-center gap-2 pl-1.5 pr-1 text-[14px] font-semibold tracking-tight text-[#E9F5F2] transition hover:opacity-90"
+          className="flex items-center gap-2 pl-1 pr-1 text-[14px] font-semibold tracking-tight text-[#E9F5F2] transition hover:opacity-90"
         >
-          <DexletMark size={20} />
+          <DexletMark size={22} />
           <span>Dexlet</span>
         </Link>
 
@@ -89,40 +79,24 @@ export function Navbar({ activeSection, onOpenDownload }: NavbarProps) {
           </Link>
         </div>
 
-        <div className="ml-auto flex items-center gap-2">
+        {onOpenDownload ? (
           <button
             type="button"
-            onClick={handleToggleMotion}
-            className="flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-[11.5px] font-medium text-[#CBEFEB]/85 transition hover:bg-white/[0.08]"
-            title="Toggle Spring / Calm motion"
-            aria-label={`Motion mode: ${calmMode ? "Calm" : "Spring"}. Click to switch.`}
+            onClick={onOpenDownload}
+            className="btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px]"
           >
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: calmMode ? "#8AA0AE" : "#2AEAB9" }}
-            />
-            <span className="hidden sm:inline">{calmMode ? "Calm" : "Spring"}</span>
+            <Download className="h-3.5 w-3.5" strokeWidth={2.4} />
+            <span>Download</span>
           </button>
-
-          {onOpenDownload ? (
-            <button
-              type="button"
-              onClick={onOpenDownload}
-              className="btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px]"
-            >
-              <Download className="h-3.5 w-3.5" strokeWidth={2.4} />
-              <span>Download</span>
-            </button>
-          ) : (
-            <Link
-              href="/#download"
-              className="btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px]"
-            >
-              <Download className="h-3.5 w-3.5" strokeWidth={2.4} />
-              <span>Download</span>
-            </Link>
-          )}
-        </div>
+        ) : (
+          <Link
+            href="/#download"
+            className="btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px]"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={2.4} />
+            <span>Download</span>
+          </Link>
+        )}
       </nav>
     </header>
   );
