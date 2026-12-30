@@ -323,6 +323,96 @@ pub fn draw_expression(
     }
 }
 
+/// Draw the tapered over-head headband arch behind Dexlet's body & antennae so
+/// it hugs cleanly ~3 px outside the rounded hexagon crown and terminates right
+/// into the top center of the left/right earcup shells.
+pub fn draw_headband(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    transform: Transform,
+) {
+    // Anchor points tracing ~3 px outside the rounded hexagon top & sloped sides.
+    let crown_y = cy - half_h - 4.2;
+    let deep_slate = rgba_paint([17, 40, 58, 255]); // #11283A
+    let outer_slate = solid_paint(OCEANIC_SLATE); // #173247
+    let soft_rim = rgba_paint([203, 239, 235, 92]); // subtle ~36% Ice Mint Mist
+
+    // Tapered ribbon polygon (thicker 4.2 px at crown, tapering to 2.6 px at earcup joins).
+    let samples = 24;
+    let mut outer_pts = Vec::with_capacity(samples + 1);
+    let mut inner_pts = Vec::with_capacity(samples + 1);
+
+    let p0 = (cx - half_w - 4.4, cy - 6.8);
+    let c1 = (cx - half_w - 5.2, cy - half_h - 5.2);
+    let c2 = (cx + half_w + 5.2, cy - half_h - 5.2);
+    let p3 = (cx + half_w + 4.4, cy - 6.8);
+
+    // Sample a smooth cubic arch whose apex sits cleanly above the flat top edge.
+    let eval_arch = |t: f32| -> (f32, f32) {
+        let t = t.clamp(0.0, 1.0);
+        let u = 1.0 - t;
+        let x =
+            u * u * u * p0.0 + 3.0 * u * u * t * c1.0 + 3.0 * u * t * t * c2.0 + t * t * t * p3.0;
+        let base_y =
+            u * u * u * p0.1 + 3.0 * u * u * t * c1.1 + 3.0 * u * t * t * c2.1 + t * t * t * p3.1;
+        // Guard sin() >= 0.0 so f32 PI rounding at t=1.0 never produces NaN in powf().
+        let flat_lift = (t * std::f32::consts::PI).sin().max(0.0).powf(0.6) * 2.4;
+        let y = (base_y - flat_lift).max(crown_y - 3.6);
+        (x, y)
+    };
+
+    for i in 0..=samples {
+        let t = i as f32 / samples as f32;
+        let (x, y) = eval_arch(t);
+        let prev = eval_arch((t - 0.02).max(0.0));
+        let next = eval_arch((t + 0.02).min(1.0));
+        let tx = next.0 - prev.0;
+        let ty = next.1 - prev.1;
+        let len = (tx * tx + ty * ty).sqrt().max(0.001);
+        // Outward normal pointing upward/away from head center.
+        let nx = ty / len;
+        let ny = -tx / len;
+
+        let half_thick = 1.3 + 0.85 * (t * std::f32::consts::PI).sin();
+        outer_pts.push((x + nx * half_thick, y + ny * half_thick));
+        inner_pts.push((x - nx * half_thick, y - ny * half_thick));
+    }
+
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in outer_pts.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    for &(x, y) in inner_pts.iter().rev() {
+        pb.line_to(x, y);
+    }
+    pb.close();
+    if let Some(band_path) = pb.finish() {
+        pixmap.fill_path(&band_path, &outer_slate, FillRule::Winding, transform, None);
+        stroke_path(pixmap, Some(band_path), &deep_slate, 0.8, transform);
+    }
+
+    // Subtle 1 px top specular rim across the upper crown only (t in 0.14..=0.86).
+    let mut rim_pb = PathBuilder::new();
+    let start_idx = 3;
+    let end_idx = samples - 3;
+    for (k, i) in (start_idx..=end_idx).enumerate() {
+        let (x, y) = outer_pts[i];
+        if k == 0 {
+            rim_pb.move_to(x, y + 0.45);
+        } else {
+            rim_pb.line_to(x, y + 0.45);
+        }
+    }
+    stroke_path(pixmap, rim_pb.finish(), &soft_rim, 0.95, transform);
+}
+
 /// Render contextual flat 2D props around the mascot silhouette.
 pub fn draw_props(
     pixmap: &mut Pixmap,
@@ -338,18 +428,67 @@ pub fn draw_props(
 
     match pose.mood {
         PetMood::PomodoroFocus | PetMood::DeepFlow => {
-            // Flat over-ear headphones hugging the left/right hexagon flanks.
+            // Sleek over-ear studio cans seated flush on the left/right bevels,
+            // centered on the visor/eye axis. Headband is drawn behind the body
+            // in `mascot::draw_mascot` via `draw_headband`.
+            let ear_cy = cy - 0.8;
+            let deep_pad = rgba_paint([6, 24, 38, 255]); // #061826 cushion
+            let yoke_slate = rgba_paint([17, 40, 58, 255]); // #11283A hinge cap
+            let soft_rim = rgba_paint([203, 239, 235, 96]); // ~38% subtle rim
+            let mint = solid_paint(AURORA_MINT);
+            let is_deep = pose.mood == PetMood::DeepFlow;
+
             for side in [-1.0_f32, 1.0_f32] {
-                let cup_x = cx + side * (half_w + 1.5);
-                if let Some(cup) = build_rounded_rect(cup_x, cy - 1.0, 6.5, 16.0, 3.0) {
-                    pixmap.fill_path(&cup, &slate, FillRule::Winding, transform, None);
-                    stroke_path(pixmap, Some(cup), &mist, 1.4, transform);
+                // Inner Midnight Abyss cushion pad hugging the outer hexagon flank.
+                let pad_x = cx + side * (half_w + 0.4);
+                if let Some(pad) = build_rounded_rect(pad_x, ear_cy, 4.4, 16.0, 2.2) {
+                    pixmap.fill_path(&pad, &deep_pad, FillRule::Winding, transform, None);
+                }
+
+                // Compact yoke hinge cap receiving the headband end cleanly.
+                let yoke_x = cx + side * (half_w + 4.4);
+                if let Some(yoke) = build_rounded_rect(yoke_x, ear_cy - 6.8, 3.6, 3.0, 1.3) {
+                    pixmap.fill_path(&yoke, &yoke_slate, FillRule::Winding, transform, None);
+                    stroke_path(pixmap, Some(yoke), &soft_rim, 0.7, transform);
+                }
+
+                // Outward-curved D-shaped studio-can shell in Oceanic Slate.
+                let inner_x = cx + side * (half_w + 1.4);
+                let outer_x = cx + side * (half_w + 7.6);
+                let top_y = ear_cy - 6.8;
+                let bot_y = ear_cy + 6.8;
+                let mut shell_pb = PathBuilder::new();
+                shell_pb.move_to(inner_x, top_y);
+                shell_pb.quad_to(
+                    outer_x + side * 0.4,
+                    top_y - 0.3,
+                    outer_x + side * 0.6,
+                    ear_cy,
+                );
+                shell_pb.quad_to(outer_x + side * 0.4, bot_y + 0.3, inner_x, bot_y);
+                shell_pb.close();
+                if let Some(shell) = shell_pb.finish() {
+                    pixmap.fill_path(&shell, &slate, FillRule::Winding, transform, None);
+                    stroke_path(pixmap, Some(shell), &soft_rim, 0.95, transform);
+                }
+
+                // Subtle Aurora Mint indicator slit (tight soft glow in DeepFlow).
+                let slit_x = cx + side * (half_w + 4.8);
+                if is_deep {
+                    if let Some(glow) = build_rounded_rect(slit_x, ear_cy, 3.4, 7.2, 1.7) {
+                        pixmap.fill_path(
+                            &glow,
+                            &rgba_paint([42, 234, 185, 72]),
+                            FillRule::Winding,
+                            transform,
+                            None,
+                        );
+                    }
+                }
+                if let Some(slit) = build_rounded_rect(slit_x, ear_cy, 1.4, 5.2, 0.7) {
+                    pixmap.fill_path(&slit, &mint, FillRule::Winding, transform, None);
                 }
             }
-            let mut band = PathBuilder::new();
-            band.move_to(cx - half_w - 1.0, cy - 7.5);
-            band.quad_to(cx, cy - half_h - 10.0, cx + half_w + 1.0, cy - 7.5);
-            stroke_path(pixmap, band.finish(), &mist, 1.8, transform);
         }
         PetMood::Sleep => {
             // Three ascending `#CBEFEB` z Z z strokes floating top-right.

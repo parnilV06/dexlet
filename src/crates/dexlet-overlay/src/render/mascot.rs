@@ -156,6 +156,13 @@ pub fn draw_mascot(
     };
     let target: &mut Pixmap = layer.as_mut().unwrap_or(pixmap);
 
+    // 0. Focus/DeepFlow headband arch behind the antennae and body so the
+    //    crown curves cleanly above the head without cutting across the forehead
+    //    or diamond spark tips.
+    if matches!(pose.mood, PetMood::PomodoroFocus | PetMood::DeepFlow) {
+        expressions::draw_headband(target, cx, anim_cy, half_w, half_h, body_transform);
+    }
+
     // 1. Twin diamond spark antennae behind the upper shoulders.
     let left_spark = pose.spark_scale * (1.0 + pose.antenna_alt * 0.40).max(0.35);
     let right_spark = pose.spark_scale * (1.0 - pose.antenna_alt * 0.40).max(0.35);
