@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     AppSettings, AppUsageSummary, Note, PetProfile, PomodoroSessionRecord, Reminder, TodoItem,
+    ToggleHotkey,
 };
 
 /// Current SQLite schema version tracked via `PRAGMA user_version`.
@@ -30,6 +31,7 @@ const KEY_POMODORO_LONG_BREAK_MINS: &str = "pomodoro_long_break_mins";
 const KEY_HIDE_IN_FULLSCREEN: &str = "hide_in_fullscreen";
 const KEY_CODING_APPS: &str = "coding_apps";
 const KEY_DISTRACTION_APPS: &str = "distraction_apps";
+const KEY_TOGGLE_HOTKEY: &str = "toggle_hotkey";
 
 /// Sanitize a user-supplied pet name: trim whitespace, clamp to 24 chars, and
 /// fall back to `"Dex"` if empty.
@@ -253,6 +255,19 @@ impl Storage {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// Load the persisted global show/hide shortcut (defaults to `Ctrl+Alt+D`).
+    pub fn load_toggle_hotkey(&self) -> CoreResult<ToggleHotkey> {
+        Ok(self
+            .get_setting(KEY_TOGGLE_HOTKEY)?
+            .as_deref()
+            .map_or_else(ToggleHotkey::default, ToggleHotkey::from_setting))
+    }
+
+    /// Persist the global show/hide shortcut in the `settings` table.
+    pub fn save_toggle_hotkey(&self, preset: ToggleHotkey) -> CoreResult<()> {
+        self.set_setting(KEY_TOGGLE_HOTKEY, preset.as_setting())
     }
 
     /// Load typed [`AppSettings`], falling back to defaults for any missing key.
@@ -993,6 +1008,27 @@ mod tests {
             .unwrap();
         let err = storage.load_app_settings().unwrap_err();
         assert!(matches!(err, CoreError::InvalidSetting { .. }));
+    }
+
+    #[test]
+    fn toggle_hotkey_setting_roundtrips_and_defaults() {
+        let storage = Storage::open_in_memory().unwrap();
+        assert_eq!(
+            storage.load_toggle_hotkey().unwrap(),
+            ToggleHotkey::CtrlAltD
+        );
+
+        for preset in ToggleHotkey::ALL {
+            storage.save_toggle_hotkey(preset).unwrap();
+            assert_eq!(storage.load_toggle_hotkey().unwrap(), preset);
+        }
+
+        // Unknown persisted values fall back to the default preset.
+        storage.set_setting(KEY_TOGGLE_HOTKEY, "garbage").unwrap();
+        assert_eq!(
+            storage.load_toggle_hotkey().unwrap(),
+            ToggleHotkey::CtrlAltD
+        );
     }
 
     #[test]

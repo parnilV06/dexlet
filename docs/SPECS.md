@@ -31,7 +31,7 @@ Brand tokens live in `dexlet-core::palette` and all rendering derives from them:
 * `AURORA_MINT`: `#2AEAB9` — Outer hexagon body, visor eyes, smile, antennae outline, progress arcs/rings, single primary CTA, active checks.
 * `ICE_MINT_MIST`: `#CBEFEB` — Eye square highlights, primary text, hairline rim tint, subtle badges/sparkles.
 
-Popover-specific glass tokens (`GLASS #08131E @ 90 %`, `GLASS_SOFT #0E2130 @ 55 %`, `ROW_TINT #FFFFFF @ 4.5 %`, `RIM #CBEFEB @ 10 %`, `TRACK #FFFFFF @ 8 %`, `MINT #2AEAB9`, `MIST #E6F4F1`, `SLATE_TEXT #8EA3B0`, `MUTED_SLATE #5F7483`, `DANGER #EF6464`) live in `dexlet-ui::theme` and are recorded in `docs/UI-REDESIGN.md`.
+Popover-specific glass tokens (`GLASS #08131E @ 95 %` so text-heavy apps behind the popover never bleed through, `GLASS_SOFT #0E2130 @ 55 %`, `ROW_TINT #FFFFFF @ 4.5 %`, `ROW_TINT_HOVER #FFFFFF @ 8.5 %`, `RIM #CBEFEB @ 10 %`, `TRACK #FFFFFF @ 8 %`, `MINT #2AEAB9`, `MIST #E6F4F1`, `SLATE_TEXT #8EA3B0`, `MUTED_SLATE #5F7483`, `DANGER #EF6464`) live in `dexlet-ui::theme` and are recorded in `docs/UI-REDESIGN.md`.
 
 ### 2.2 Overlay Canvas & Mascot Geometry
 * **Canvas Size:** Fixed `240 × 240` logical pixels, scaled dynamically by `window.scale_factor()` for crisp HiDPI rendering.
@@ -62,10 +62,10 @@ Popover-specific glass tokens (`GLASS #08131E @ 90 %`, `GLASS_SOFT #0E2130 @ 55 
 * **Placement (`popover_placement`, pure + tested):** use the work area of the monitor containing the pet's center.
   * Horizontal: center over the pet, clamp inside the work area with an `8 px` margin.
   * Vertical: above the pet with a `10 px` gap when it fits; else below with the same gap; else clamp inside the work area.
-* **Navigation:** sliding segmented pill with `Focus`, `Tasks`, `Notes`, `Remind`, `Stats`; Settings gear in the header next to Pin and Close (outlined active state when Settings is open). Content height `398` is stable across tabs.
+* **Navigation:** sliding segmented pill with `Stats`, `Focus`, `Tasks`, `Notes`, `Remind` (`Stats` is first and the primary default screen); Settings gear in the header next to Pin and Close (outlined active state when Settings is open). Content height `398` is stable across tabs.
 * **Motion:** popover entrance uses the pure spring (`k = 420`, `c = 34`) stepped at `16 ms`; exit collapses and quits within `220 ms`; `Motion: Calm` in Settings snaps immediately and never wakes the fast timer. Only active springs, pending timers/debounces, or input/IPC wake the popover.
 * **Dismissal:** `Esc`, Close button, clicking the pet again, and losing window focus (after a `260 ms` opening grace and at least one focus) collapse the popover unless pinned. Clicking the pet again or re-opening mid-fade cancels the close.
-* **IPC Sync:** overlay sends `OpenPopover { tab, dx, dy, work_w, work_h }` / `OpenOnboarding { .. }` / `ClosePopover` / `PomodoroSync`; popover sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, `ClosePopover`. A closing popover notifies the overlay so the next pet click opens immediately.
+* **IPC Sync:** overlay sends `OpenPopover { tab, dx, dy, work_w, work_h }` / `OpenOnboarding { .. }` / `ClosePopover` / `PomodoroSync` / `HotkeyStatus { preset, registered }`; popover sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, `ClosePopover`. A closing popover notifies the overlay so the next pet click opens immediately.
 
 ---
 
@@ -73,11 +73,12 @@ Popover-specific glass tokens (`GLASS #08131E @ 90 %`, `GLASS_SOFT #0E2130 @ 55 
 
 | Input Action | Condition | Exact Behavior |
 | :--- | :--- | :--- |
-| **Left-Click (Release)** | Pointer moved `<= 4 px` since press | If onboarding is incomplete, opens the glass onboarding popover. Else if the popover is open, collapses it. Else opens the popover on Focus (and hides the mini-pill while it is open). Clicking the live mini-pill also opens Focus. |
+| **Left-Click (Release)** | Pointer moved `<= 4 px` since press | If onboarding is incomplete, opens the glass onboarding popover. Else if the click lands on the live mini-pill, opens the popover on Focus. Else if the popover is open, collapses it. Else opens the popover on **Stats** (and hides the mini-pill while it is open). |
 | **Left-Click + Drag** | Pointer moved `> 4 px` while pressed | Moves the overlay window smoothly with the cursor. On release, snaps to the nearest work-area edge within `24 px` of the active monitor and persists `(anchor_x, anchor_y)` to SQLite. An open popover re-anchors. |
 | **Double Left-Click** | Two clicks within `350 ms` | Triggers `PetClicked` (`u u` eyes + `#CBEFEB` cheek dashes) for `1200 ms`. |
-| **Right-Click** | On mascot silhouette | Opens the popover on Focus. Holding `Shift` toggles the Focus timer (`PomodoroCommand::Toggle`). |
-| **Tray** | Menu click | *Open Dexlet* (Focus popover), *Start / Pause Focus* (toggles resident timer even when popover is closed), *Toggle Sleep*, *Reset Position*, *Quit Dexlet*. |
+| **Right-Click** | On mascot silhouette | Opens the popover on Stats. Holding `Shift` toggles the Focus timer (`PomodoroCommand::Toggle`). |
+| **Tray** | Menu click | *Open Dexlet* (Stats popover), *Show / Hide Dexlet (active hotkey)*, *Start / Pause Focus* (toggles resident timer even when popover is closed), *Toggle Sleep*, *Reset Position*, *Quit Dexlet*. |
+| **Global Hotkey** | `Ctrl+Alt+D` by default (configurable) | If visible, sets `manual_hidden = true`, collapses the popover, and hides the mascot without exiting (tracker, Focus timer, and reminders keep running). If hidden (tucked away or fullscreen-suppressed), shows it on top (`HWND_TOPMOST`) immediately; when suppressed by fullscreen, sets `summoned_over_fullscreen = true`. Exiting fullscreen clears the override. |
 
 ---
 
@@ -130,15 +131,20 @@ Popover-specific glass tokens (`GLASS #08131E @ 90 %`, `GLASS_SOFT #0E2130 @ 55 
 * **Reaction Hook:** Toggling incomplete → complete commits to SQLite and dispatches `IpcMessage::TriggerReaction { reaction: PetReaction::TaskComplete }` to `\\.\pipe\dexlet-ipc`.
 
 ### 7.3 Scratchpad Notes
-* **Behavior:** Supports default `Quick Note` plus creating/selecting/deleting multiple notes via a compact note strip with `+ New`.
-* **Auto-Save:** Debounced `500 ms` after last keystroke; synchronous flush on note switch, tab switch, collapse, and window close. Shows word count and a quiet `Saved` indicator.
-* **Editor:** Real `cpui` multiline `textarea` with native font shaping, caret, selection, clipboard copy/paste, and IME.
+* **Behavior:** Clean **List ↔ Editor** workflow over every saved SQLite note. The default `Quick Note` is still created on first use, and all existing notes render in the List (title, one-line snippet, relative updated time: `Just now`, `Today`, `Yesterday`, `2d…6d ago`, short date beyond that, plus a delete icon) with a `+ New note` button.
+* **Editor:** Top bar with `‹ Notes (N)` (back to the List, showing the count), `+ New`, and delete. Crisp title input plus a real `cpui` multiline `textarea` with native font shaping, caret, selection, clipboard copy/paste, and IME.
+* **Auto-Save:** Debounced `500 ms` after last keystroke; synchronous flush on note switch, back-to-list, tab switch, collapse, and window close. Shows word count and a quiet `Saved` / `Saving...` indicator. The active note is remembered while switching tabs.
+* **Delete Fallback:** Deleting the active note selects the first remaining note; deleting the last note clears the selection and returns to an empty List instead of leaving an invalid editor state.
 
 ### 7.4 Reminder Scheduler & View
 * **Evaluation Interval:** Every `5 s` against `chrono::Local::now()`.
-* **Supported Rules:** One-time (`NULL`), `daily`, `weekdays`, and `hourly_interval:<mins>`.
-* **Quick Presets:** `+15m`, `+30m`, `+1h`, `+3h`; repeat selector `Once` / `Daily` / `Weekdays` / `Every 30m`.
-* **Rows:** human-readable trigger labels (`Today · 15:00`, `Tomorrow · 09:30`, `Dec 20 · 21:15`, `Jan 4, 2027 · 08:05`; raw fallback), repeat badge, clean ON/OFF switch (mint ON track with dark thumb, neutral slate OFF), delete icon.
+* **Supported Rules:** One-time (`NULL`), `daily`, `weekdays`, and `hourly_interval:<mins>` (existing rows stay compatible; `60` and `120` minute intervals fire every 1 hr / 2 hr).
+* **3-Mode Composer:** segmented `In` | `At time` | `Every`:
+  * `In`: offset chips `+15m`, `+30m`, `+1h`, `+3h` + repeat `Once` / `Daily` / `Weekdays`.
+  * `At time`: exact local clock input accepting 24-hour (`13:00`, `09:30`) and 12-hour (`1:00 PM`, `1:30pm`, `9:05 am`) formats, quick chips `9:00 AM`, `1:00 PM`, `6:00 PM`, and repeat `Once` / `Daily` / `Weekdays`. A time already passed today (or equal to the current minute) schedules for tomorrow.
+  * `Every`: preset chips `15m`, `30m`, `1h`, `2h` or a custom numeric value with `min` / `hr` (`1–1440` minutes), mapped to `hourly_interval:<mins>`; the first fire happens one interval after creation.
+* **Preview & Validation:** a live plain-English line inside the composer (`Today · 1:00 PM · Once`, `Tomorrow · 9:30 AM · Daily`, `Every 1 hr · Next at 4:26 PM`), plus a subtle inline message when the typed time or interval is invalid. The add button is disabled until the title is non-empty and the inputs are valid.
+* **Rows:** title, clear next trigger in 12-hour local time (`Today · 3:00 PM`, `Tomorrow · 9:30 AM`, `Dec 20 · 9:15 PM`, `Jan 4, 2027 · 8:05 AM`; raw fallback), humanized repeat badge (`Every 1 hr`, `Daily`, `Weekdays`, `Once`), clean ON/OFF switch (mint ON track with dark thumb, neutral slate OFF), delete icon.
 * **Delivery:** Triggers `ReminderPing` (`3000 ms`) on `dexlet-overlay` without stealing focus.
 
 ### 7.5 Settings
@@ -150,16 +156,17 @@ Persisted in SQLite `settings` key-value table and applied live via `SettingsUpd
 * `distraction_apps`: `""`
 * `break_nudge_mins`: `"0"` (`Off`, `30m`, `45m`, `60m`)
 * `motion_style`: `"spring"` (`Spring` | `Calm`)
+* `toggle_hotkey`: `"ctrl+alt+d"` (`ctrl+alt+d`, `ctrl+alt+space`, `alt+shift+d`, `ctrl+shift+x`, `off`)
 * `autostart_enabled`: `"false"` (synced with `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` `"Dexlet"`)
 
-**Settings View Layout:** compact single scroll column that fits all rows at default size with no clipped controls: pet name input + save/check button (`Saved` confirmation), Hide in fullscreen switch, Go quiet after, Focus rhythm, Stretch break, Motion, Start with Windows switch.
+**Settings View Layout:** compact single scroll column that fits all rows at default size with no clipped controls: pet name input + save/check button (`Saved` confirmation), Hide in fullscreen switch, Go quiet after, Focus rhythm, Stretch break, Motion, Show / hide shortcut preset chips (plus a subtle note when the selected shortcut is already used by another app), Start with Windows switch.
 
 ---
 
 ## 8. Edge Cases & Platform Resilience
 
 1. **Multi-Monitor Work Areas:** `EnumDisplayMonitors` + `GetMonitorInfoW` enumerate active monitors; dragging, snapping, startup clamping, and popover placement use the work area containing Dexlet. Primary fallback applies if enumeration fails. Live validation on physical multi-monitor/DPI hardware remains a manual checklist item.
-2. **Fullscreen Applications:** When `hide_in_fullscreen == true` and a non-shell foreground window covers the active monitor, hide the overlay window and pause redraws until fullscreen exits.
-3. **System Tray Fallback:** Persistent procedural `32×32` Aurora Mint hexagon tray icon (*Open Dexlet*, *Start / Pause Focus*, *Toggle Sleep*, *Reset Position*, *Quit Dexlet*).
+2. **Fullscreen Applications:** When `hide_in_fullscreen == true`, hide the overlay only for genuine fullscreen: a foreground window that is not a shell/desktop window (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman`, `WorkerW`), not Dexlet's own process/executables, covers the entire monitor, is not maximized (`IsZoomed`), and has no caption (`WS_CAPTION`) or sizing frame (`WS_THICKFRAME`); exclusive D3D fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN`) is always accepted once it covers the monitor. Maximized or borderless desktop apps (Chrome, VS Code, Electron/PWA like Gemini, Discord) never hide Dexlet. The hotkey can summon Dexlet over fullscreen (`summoned_over_fullscreen`); leaving fullscreen clears the override.
+3. **System Tray Fallback:** Persistent procedural `32×32` Aurora Mint hexagon tray icon (*Open Dexlet*, *Show / Hide Dexlet (active hotkey)*, *Start / Pause Focus*, *Toggle Sleep*, *Reset Position*, *Quit Dexlet*).
 4. **Dual-Pipe Single-Instance Lifecycle:** `dexlet-overlay` probes `\\.\pipe\dexlet-ipc` with `WakePet`; `dexlet-ui` binds `\\.\pipe\dexlet-ui-ipc` so `OpenPopover`/`OpenOnboarding`/`ClosePopover`/`PomodoroSync` reach the existing popover without spawning duplicates. Closing the popover terminates it cleanly (`0 MB` residual RAM) and notifies the overlay.
 5. **Graceful Shutdown:** Flush active `app_usage_sessions` row on overlay exit and dirty note on popover collapse/close. Overlay shutdown sends `ClosePopover` to the popover first.

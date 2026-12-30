@@ -2,10 +2,10 @@
 
 use cpui::{IconName, Ui};
 use dexlet_core::db::MAX_PET_NAME_LEN;
-use dexlet_core::AppSettings;
+use dexlet_core::{AppSettings, ToggleHotkey};
 
 use crate::spring::MotionStyle;
-use crate::theme::{MINT, SLATE_TEXT};
+use crate::theme::{DANGER, MINT, SLATE_TEXT};
 use crate::views::CONTENT_HEIGHT;
 
 /// Pomodoro duration presets `(focus_mins, short_break_mins, long_break_mins)`.
@@ -25,6 +25,7 @@ pub enum SettingsAction {
     SetBreakNudge(u64),
     SetMotionStyle(MotionStyle),
     ToggleAutostart(bool),
+    SetToggleHotkey(ToggleHotkey),
 }
 
 /// Render the Settings view.
@@ -36,6 +37,8 @@ pub fn show_settings(
     break_nudge_mins: u64,
     motion_style: MotionStyle,
     autostart_enabled: bool,
+    toggle_hotkey: ToggleHotkey,
+    hotkey_registered: Option<bool>,
     saved_flash: bool,
 ) -> Option<SettingsAction> {
     let mut action = None;
@@ -172,6 +175,33 @@ pub fn show_settings(
                     });
                 if changed {
                     action = Some(SettingsAction::SetMotionStyle(motion));
+                }
+            });
+
+            // Global show/hide shortcut.
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text("Show / hide shortcut").font_medium();
+                ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                    for preset in ToggleHotkey::ALL {
+                        let active = preset == toggle_hotkey;
+                        let button = ui.button(preset.label()).small();
+                        let button = if active {
+                            button.outline()
+                        } else {
+                            button.ghost()
+                        };
+                        if button.clicked() && !active {
+                            action = Some(SettingsAction::SetToggleHotkey(preset));
+                        }
+                    }
+                });
+                if !toggle_hotkey.is_off() && hotkey_registered == Some(false) {
+                    ui.text(format!(
+                        "{} is already used by another app.",
+                        toggle_hotkey.label()
+                    ))
+                    .text_sm()
+                    .text_color(DANGER);
                 }
             });
 

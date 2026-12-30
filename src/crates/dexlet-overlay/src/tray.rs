@@ -1,6 +1,7 @@
 //! Native system tray icon (procedural `32×32` RGBA) and menu events.
 
 use dexlet_core::palette::{AURORA_MINT, MIDNIGHT_ABYSS};
+use dexlet_core::ToggleHotkey;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -9,16 +10,28 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     OpenDashboard,
+    ToggleVisibility,
     TogglePomodoro,
     ToggleSleep,
     ResetPosition,
     Quit,
 }
 
+/// Tray menu label for the show/hide action, matching the active shortcut.
+pub fn toggle_menu_label(preset: ToggleHotkey) -> String {
+    if preset.is_off() {
+        "Show / Hide Dexlet".to_owned()
+    } else {
+        format!("Show / Hide Dexlet ({})", preset.label())
+    }
+}
+
 /// Manages the persistent system tray icon and its context menu.
 pub struct OverlayTray {
     _tray: TrayIcon,
     open_dashboard_id: MenuId,
+    toggle_visibility_id: MenuId,
+    toggle_visibility_item: MenuItem,
     toggle_pomodoro_id: MenuId,
     toggle_sleep_id: MenuId,
     reset_position_id: MenuId,
@@ -27,9 +40,10 @@ pub struct OverlayTray {
 
 impl OverlayTray {
     /// Build and register the system tray icon and menu.
-    pub fn new() -> Option<Self> {
+    pub fn new(toggle_hotkey: ToggleHotkey) -> Option<Self> {
         let menu = Menu::new();
         let open_dashboard = MenuItem::new("Open Dexlet", true, None);
+        let toggle_visibility = MenuItem::new(toggle_menu_label(toggle_hotkey), true, None);
         let toggle_pomodoro = MenuItem::new("Start / Pause Focus", true, None);
         let toggle_sleep = MenuItem::new("Toggle Sleep", true, None);
         let reset_position = MenuItem::new("Reset Position", true, None);
@@ -37,12 +51,14 @@ impl OverlayTray {
         let quit = MenuItem::new("Quit Dexlet", true, None);
 
         let open_dashboard_id = open_dashboard.id().clone();
+        let toggle_visibility_id = toggle_visibility.id().clone();
         let toggle_pomodoro_id = toggle_pomodoro.id().clone();
         let toggle_sleep_id = toggle_sleep.id().clone();
         let reset_position_id = reset_position.id().clone();
         let quit_id = quit.id().clone();
 
         let _ = menu.append(&open_dashboard);
+        let _ = menu.append(&toggle_visibility);
         let _ = menu.append(&toggle_pomodoro);
         let _ = menu.append(&toggle_sleep);
         let _ = menu.append(&reset_position);
@@ -62,11 +78,19 @@ impl OverlayTray {
         Some(Self {
             _tray: tray,
             open_dashboard_id,
+            toggle_visibility_id,
+            toggle_visibility_item: toggle_visibility,
             toggle_pomodoro_id,
             toggle_sleep_id,
             reset_position_id,
             quit_id,
         })
+    }
+
+    /// Update the show/hide menu item to match a changed shortcut.
+    pub fn set_toggle_hotkey_label(&self, preset: ToggleHotkey) {
+        self.toggle_visibility_item
+            .set_text(toggle_menu_label(preset));
     }
 
     /// Non-blocking poll for the next menu item activation.
@@ -75,6 +99,8 @@ impl OverlayTray {
         let id = event.id;
         if id == self.open_dashboard_id {
             Some(TrayAction::OpenDashboard)
+        } else if id == self.toggle_visibility_id {
+            Some(TrayAction::ToggleVisibility)
         } else if id == self.toggle_pomodoro_id {
             Some(TrayAction::TogglePomodoro)
         } else if id == self.toggle_sleep_id {
@@ -174,6 +200,19 @@ fn hex_path(cx: f32, cy: f32, hw: f32, hh: f32) -> Option<tiny_skia::Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_toggle_label_matches_active_hotkey() {
+        assert_eq!(
+            toggle_menu_label(ToggleHotkey::CtrlAltD),
+            "Show / Hide Dexlet (Ctrl+Alt+D)"
+        );
+        assert_eq!(
+            toggle_menu_label(ToggleHotkey::CtrlShiftX),
+            "Show / Hide Dexlet (Ctrl+Shift+X)"
+        );
+        assert_eq!(toggle_menu_label(ToggleHotkey::Off), "Show / Hide Dexlet");
+    }
 
     #[test]
     fn tray_icon_rgba_is_32x32_with_opaque_center_and_transparent_corners() {

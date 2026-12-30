@@ -301,6 +301,44 @@ pub fn resolve_initial_position(
     }
 }
 
+/// Re-assert `HWND_TOPMOST` without moving, resizing, or stealing keyboard focus.
+///
+/// Called while Dexlet is visible so other always-on-top apps cannot push it
+/// behind normal windows.
+pub fn force_always_on_top(window: &Window) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
+        // SAFETY: `hwnd` is a valid window handle owned by this process.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
 /// Build the frameless, transparent, always-on-top `winit` window attributes.
 pub fn build_window_attributes(position: (i32, i32)) -> WindowAttributes {
     let attrs = Window::default_attributes()
