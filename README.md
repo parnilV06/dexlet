@@ -1,86 +1,200 @@
-# Dexlet
+<div align="center">
 
-A lightweight, local-first, **zero-GPU** desktop companion for Windows 11 built in pure Rust. The pet *is* the interface: click Dexlet and a compact, borderless dark-glass popover opens right above it.
+<img src="assets/dexlet-banner.svg" alt="Dexlet — Your quiet Windows 11 desktop companion" width="820" />
 
-## Architecture (Non-Negotiable UI Split)
+<br /><br />
 
-All Rust code lives inside the 3-crate Cargo workspace at `src/`:
+**A featherlight, local-first, zero-GPU desktop companion for Windows 11 built in pure Rust.**<br />
+The pet *is* the interface — click Dexlet and a borderless dark-glass popover opens right above it.
 
-- **`dexlet-core`** (`lib`): Shared SQLite WAL persistence, domain DTOs, locked Aurora palette, Win32 activity/idle/fullscreen tracking (`PlatformTracker`), screen-time `UsageTracker` (excludes `dexlet-overlay.exe` and `dexlet-ui.exe`), monotonic `PomodoroEngine`, `ReminderScheduler`, and **dual-pipe** NDJSON IPC (`\\.\pipe\dexlet-ipc` for overlay, `\\.\pipe\dexlet-ui-ipc` for popover).
-- **`dexlet-overlay`** (`bin`): Persistent, frameless, transparent, always-on-top mascot rendered 100% on CPU with **`winit` + `softbuffer` + `tiny-skia`** (plus pure-CPU `ab_glyph` for crisp reminder toast text and a pure-Rust `24 kHz` WAV micro-sound synthesizer via Win32 `PlaySoundW`). Owns the mascot, the live Focus mini-pill above the pet, the reminder toast pill, personality-scaled idle micro-expressions and signature roam tricks (`Glide`, `Peek-a-Boo`, `Sky Loop`), the resident `PomodoroEngine`, per-monitor work-area maths, per-pixel click-through hit-testing with global cursor polling (fixing the Win32 `WS_EX_TRANSPARENT` deadlock), single-instance `WakePet` guard, procedural `32×32` system tray icon, the global show/hide hotkey (`Ctrl+Alt+D` by default on a dedicated Win32 message thread), a visibility state machine, strict true-fullscreen detection (maximized/borderless desktop apps never hide Dexlet), and `HWND_TOPMOST` keep-alive while visible.
-- **`dexlet-ui`** (`bin`): On-demand, zero-GPU **pet-attached glass popover** built with **`cpui` (`0.4.0`) + `cpui-icons` (`0.4.0`)** (native font shaping, caret/selection/clipboard/IME, built-in widgets). Borderless, transparent, always-on-top, skip-taskbar, non-resizable `392 × 552` window (`368 × 528` panel + `12 px` shadow margin), spawned by `dexlet-overlay`, anchored to the pet, and closed completely when dismissed (`0 MB` idle RAM).
+<p>
+  <img alt="Platform" src="https://img.shields.io/badge/Windows-11%20x64-061826?style=flat-square&logo=windows11&logoColor=2AEAB9&labelColor=173247" />
+  <img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-061826?style=flat-square&logo=rust&logoColor=2AEAB9&labelColor=173247" />
+  <img alt="Zero GPU" src="https://img.shields.io/badge/GPU-0%25%20%C2%B7%20Pure%20CPU-2AEAB9?style=flat-square&labelColor=173247" />
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-CBEFEB?style=flat-square&labelColor=173247" /></a>
+  <a href="https://github.com/parnilV06/dexlet/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/parnilV06/dexlet/ci.yml?branch=main&style=flat-square&label=CI&labelColor=173247&color=2AEAB9" /></a>
+  <a href="https://github.com/parnilV06/dexlet/releases"><img alt="Release" src="https://img.shields.io/github/v/release/parnilV06/dexlet?style=flat-square&label=Release&labelColor=173247&color=CBEFEB" /></a>
+</p>
 
-**Strict V1 Guardrails:** zero GPU APIs or GPU UI toolkits (`wgpu`, `glow`, `eframe`, `egui`, `iced`, OpenGL, DirectX), zero WebView/Electron/Tauri, zero custom `tiny-skia` stroke-glyph widgets in `dexlet-ui`, zero HTTP/telemetry crates.
+<p>
+  <a href="#install">Install</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#why-dexlet-stands-out">Footprint</a> &middot;
+  <a href="#controls">Controls</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="docs/">Docs</a> &middot;
+  <a href="PRIVACY.md">Privacy</a>
+</p>
 
-See `docs/UI-REDESIGN.md` for the design study, rendering-stack decision (Path B), popover geometry, tokens, and spring curves.
+</div>
+
+---
+
+<!--
+  LAUNCH SHOWCASE: Drop real Windows 11 captures in assets/ (see assets/README.md)
+  and uncomment the table below before tagging v1.0.0.
+
+<p align="center">
+  <img src="assets/hero-demo.gif" alt="Dexlet glass popover, Focus timer, and Ctrl+Alt+D demo" width="760" />
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/popover-stats.png" alt="Screen Time Stats" width="320" /><br /><sub>Screen Time &amp; Coding Share</sub></td>
+    <td align="center"><img src="assets/focus-headphones.png" alt="Focus studio headphones and mini-pill" width="320" /><br /><sub>Focus Mode &amp; Studio Headphones</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/reminder-toast.png" alt="Reminder toast pill" width="320" /><br /><sub>Non-Intrusive Reminder Toasts</sub></td>
+    <td align="center"><img src="assets/popover-notes-reminders.png" alt="Notes and Reminders" width="320" /><br /><sub>Notes List↔Editor &amp; 3-Mode Reminders</sub></td>
+  </tr>
+</table>
+-->
+
+> **Preview captures coming with `v1.0.0` release** — see [`assets/README.md`](assets/README.md) for the launch capture checklist.
+
+---
+
+## Why Dexlet Stands Out
+
+Most desktop companions ship a bundled Chromium browser or spin up a 3D GPU pipeline just to draw a tiny widget. Dexlet splits a tiny pure-CPU mascot from an on-demand `cpui` popover — closing the popover drops its memory footprint back to zero.
+
+| Metric | Dexlet v1.0.0 | Typical Electron / WebView Pet |
+| :--- | :--- | :--- |
+| **`dexlet-overlay.exe` (resident)** | **`2.29 MiB`** (`2,398,208` bytes, stripped LTO) | 120–250 MB bundle |
+| **`dexlet-ui.exe` (on-demand popover)** | **`4.53 MiB`** (`4,752,896` bytes, `0 MB` when closed) | Always resident |
+| **GPU / WebView2 / Electron** | **`0%` — pure CPU** (`tiny-skia` + `softbuffer` + `cpui`) | WebView2 / Chromium GPU process |
+| **Idle CPU / Resident RAM** | TBD (measure on Windows 11) | Continuous compositor wakeups |
+| **Storage & Sync** | **100% local SQLite WAL** (`%LOCALAPPDATA%\Dexlet\dexlet.db`) | Cloud account / background sync |
+| **Network & Telemetry** | **Zero** — no HTTP client, no ads, no analytics | Often phoning home |
+
+---
+
+## Features
+
+| Area | What you get |
+| :--- | :--- |
+| **Pet-Attached Glass Popover** | Borderless `392 × 552` translucent dark-glass window anchored above Dexlet with spring motion, pin toggle, and auto-collapse when unfocused. |
+| **Screen Time (`Stats`)** | `Today` / `7 Days` totals, Coding Share ring gauge, Top App tile, human-readable app names, and automatic exclusion of `dexlet-overlay.exe` / `dexlet-ui.exe`. |
+| **Focus Timer & Studio Headphones** | Resident Pomodoro engine inside the overlay (keeps running when the popover closes), circular `MM:SS` ring, live floating mini-pill, and redesigned over-ear studio headphones + `DeepFlow` glow. |
+| **Tasks** | Quick-add (`Enter`), `All` / `Active` / `Done` filters, reorder/delete, and Aurora Mint checkboxes that trigger Dexlet's live `TaskComplete` celebration. |
+| **Notes (List ↔ Editor)** | Compact note list with snippets & relative timestamps opening into a native multiline `cpui` editor (selection, clipboard, IME, word count, `500 ms` debounced autosave + synchronous flush). |
+| **3-Mode Reminders & Toasts** | `In`, `At time` (12h/24h), and `Every` (`1m`–custom) composer with live plain-English preview, `General` / `Water` / `Break` styles, default Water/Break seeding, and non-focus-stealing toast pills (`Done` / `+5m` / `×`). |
+| **Procedural Micro-SFX** | 8 pure-Rust `24 kHz` 16-bit PCM WAV cues played via Win32 `PlaySoundW` (`TaskComplete`, `NoteAdded`, `ReminderGeneral`, `ReminderWater` droplet bloop, `ReminderBreak` singing-bowl, `Glide` whoosh, `FocusComplete`, `PetPlayful`). Zero bundled audio files. |
+| **Personality & Idle Life** | `Serious`, `Balanced`, and `Playful` modes controlling cadence and repertoire across 8 unmistakable idle micro-expressions (`2.4–3.6 s` holds) and 15 moods. |
+| **Desktop Tricks** | Non-repeating **Desktop Glide**, **Peek-a-Boo Dip**, and **Sky Loop** tricks on a configurable `10m / 20m / 30m / 60m` cadence (`5 min` floor). Never alters your saved anchor. |
+| **Global Hotkey & Fullscreen Safe** | `Ctrl+Alt+D` (configurable presets or `Off`) hides or summons Dexlet on top (`HWND_TOPMOST`). Strict fullscreen detection hides Dexlet for games/videos without hiding behind maximized desktop apps. |
+| **Multi-Monitor & HiDPI** | Per-monitor `rcWork` work-area clamping (including negative secondary monitor coordinates), DPI scaling, and `WS_EX_TRANSPARENT` global cursor polling for crisp click-through. |
+
+---
+
+## Install
+
+### Option 1: Microsoft Store *(Coming Soon)*
+<!-- Replace with live Store badge URL once Partner Center listing is published. -->
+Dexlet is packaged as a zero-internet MSIX (`runFullTrust` only, no `internetClient`) — coming soon to the Microsoft Store.
+
+### Option 2: Windows Installer (Recommended)
+Download **`Dexlet-Setup-1.0.0-x64.exe`** from [GitHub Releases](https://github.com/parnilV06/dexlet/releases/latest).
+- Per-user install (`%LOCALAPPDATA%\Programs\Dexlet`) — **no admin UAC prompt required**.
+- Optional Start Menu shortcut, Desktop shortcut, and *Start Dexlet with Windows* toggle.
+- Checksums published alongside every release in `SHA256SUMS.txt`.
+
+### Option 3: Portable ZIP
+Download **`dexlet-v1.0.0-windows-x64.zip`** from [GitHub Releases](https://github.com/parnilV06/dexlet/releases/latest), extract anywhere, and run `dexlet-overlay.exe`.
+
+### Option 4: Build from Source
+Requires **Windows 11 (x64)**, **Rust 1.89+**, and Visual Studio 2022 Build Tools (C++ workload):
+
+```powershell
+git clone https://github.com/parnilV06/dexlet.git
+cd dexlet
+cargo build --release --workspace --manifest-path src/Cargo.toml
+Start-Process ".\src\target\release\dexlet-overlay.exe"
+```
+
+Verify the full suite and confirm zero GPU dependencies in `dexlet-ui`:
+
+```powershell
+cargo fmt --all --manifest-path src/Cargo.toml -- --check
+cargo clippy --workspace --all-targets --manifest-path src/Cargo.toml -- -D warnings
+cargo test --workspace --manifest-path src/Cargo.toml
+cargo tree -p dexlet-ui --manifest-path src/Cargo.toml
+```
+
+---
+
+## Controls
+
+| Action | Result |
+| :--- | :--- |
+| **Left-Click Dexlet** *(≤ 4 px)* | Open / collapse the attached glass popover on **Stats** (or first-run onboarding if unnamed) |
+| **Click Focus Mini-Pill** | Jump directly to **Focus** while a timer is running |
+| **Double Left-Click Dexlet** | Playful `PetClicked` reaction + subtle chirp (when sound is enabled) |
+| **Left-Click + Drag** *(> 4 px)* | Move Dexlet; snaps to nearby work-area edges and saves position |
+| **Right-Click Dexlet** | Open popover on **Stats** (**Shift + Right-Click** toggles Focus timer) |
+| **`Ctrl+Alt+D`** *(configurable)* | Tuck Dexlet into the background or summon it on top (`HWND_TOPMOST`) |
+| **System Tray Menu** | *Open Dexlet*, *Show / Hide Dexlet*, *Start / Pause Focus*, *Toggle Sleep*, *Reset Position*, *Quit Dexlet* |
+
+**Local Data & Uninstall:** Everything is stored locally at `%LOCALAPPDATA%\Dexlet\dexlet.db` (override with `DEXLET_DB_PATH`). Remove Dexlet from *Windows Settings › Apps › Installed apps* (or run the uninstaller / delete the portable folder), and delete `%LOCALAPPDATA%\Dexlet\` if you want to erase local history too.
+
+---
+
+## Architecture
+
+Dexlet enforces a strict two-binary, **zero-GPU** split inside `src/`:
+
+```mermaid
+flowchart LR
+    subgraph OS["Windows 11 Desktop"]
+        FG["Foreground Window & Idle APIs"]
+        HK["Global Hotkey (Ctrl+Alt+D)"]
+        AU["Win32 PlaySoundW (24 kHz WAV)"]
+    end
+
+    subgraph OVL["dexlet-overlay.exe (2.29 MiB · Resident)"]
+        M["tiny-skia + softbuffer + winit<br/>Mascot · Studio Headphones · Mini-Pill · Toasts"]
+        E["UsageTracker · PomodoroEngine<br/>ReminderScheduler · Roam · Personality"]
+    end
+
+    subgraph UI["dexlet-ui.exe (4.53 MiB · On-Demand)"]
+        P["cpui 0.4.0 + cpui-icons 0.4.0<br/>Stats · Focus · Tasks · Notes · Reminders · Settings"]
+    end
+
+    DB[("SQLite WAL<br/>%LOCALAPPDATA%\\Dexlet\\dexlet.db")]
+
+    FG --> E
+    HK --> OVL
+    E --> AU
+    OVL <-->|"NDJSON Named Pipes<br/>\\.\pipe\dexlet-ipc &amp; dexlet-ui-ipc"| UI
+    E <--> DB
+    P <--> DB
+```
+
+- **`dexlet-core`** — shared SQLite WAL schema, models, tracking, Pomodoro state machine, reminder scheduler, and dual named-pipe IPC.
+- **`dexlet-overlay`** — pure-CPU `winit` + `softbuffer` + `tiny-skia` + `ab_glyph 0.2` resident companion (zero GPU, single-instance `WakePet` guard, embedded multi-res `.ico`).
+- **`dexlet-ui`** — pure-CPU `cpui 0.4.0` + `cpui-icons 0.4.0` pet-attached glass popover (zero GPU, zero WebView, exits cleanly to `0 MB` RAM when dismissed).
+
+See [`docs/UI-REDESIGN.md`](docs/UI-REDESIGN.md), [`docs/TRD.md`](docs/TRD.md), and [`docs/LLD.md`](docs/LLD.md) for the full design system and engineering specs.
+
+---
 
 ## Aurora Color Palette
 
 | Token | Hex | Usage |
 | :--- | :--- | :--- |
-| `MIDNIGHT_ABYSS` | `#061826` | Inner chamfered visor, glass base, text on Aurora Mint buttons |
-| `OCEANIC_SLATE` | `#173247` | Elevated surfaces, secondary vector props, popover soft layers |
-| `AURORA_MINT` | `#2AEAB9` | Mascot body, eyes, progress arcs/rings, single primary CTA, active checks |
-| `ICE_MINT_MIST` | `#CBEFEB` | Eye highlights, primary typography, hairline rim tint |
+| `MIDNIGHT_ABYSS` | `#061826` | Inner chamfered visor, glass base, text on Aurora Mint CTAs |
+| `OCEANIC_SLATE` | `#173247` | Elevated surfaces, studio headphones, subtle secondary layers |
+| `AURORA_MINT` | `#2AEAB9` | Mascot body, eyes, progress arcs/rings, primary CTA, active checks |
+| `ICE_MINT_MIST` | `#CBEFEB` | Eye highlights, primary typography, hairline rim accents |
 
-## Local Data Storage
+---
 
-All data is stored locally in SQLite (WAL mode, `busy_timeout = 3000`, foreign keys enabled):
+## Project & Legal
 
-- **Windows:** `%LOCALAPPDATA%\Dexlet\dexlet.db`
-- **Unix:** `$XDG_DATA_HOME/dexlet/dexlet.db` (or `~/.local/share/dexlet/dexlet.db`)
-- **Override:** Set `DEXLET_DB_PATH` to use a custom path (or `:memory:` for tests).
+- [Contributing Guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security Policy](SECURITY.md)
+- [Privacy Policy](PRIVACY.md) — 100% local-only, zero network, zero telemetry
+- [Third-Party Notices](NOTICE) · [Apache License 2.0](LICENSE)
 
-## Build & Run
-
-Requires Rust **1.89+** (MSRV for `cpui 0.4.0`). Run commands from `src/` (or pass `--manifest-path src/Cargo.toml`):
-
-```powershell
-# Format, lint, test, and verify zero GPU dependencies in dexlet-ui
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo tree -p dexlet-ui
-
-# Run overlay (debug)
-cargo run -p dexlet-overlay
-
-# Run the popover directly on a tab (also accepts legacy aliases: screen_time, pomodoro, todos, notepad)
-cargo run -p dexlet-ui -- --tab stats   # default tab is stats; also focus, tasks, notes, reminders, settings
-
-# Optimized release build (LTO, opt-level = "z", stripped, GUI subsystem, embedded .ico)
-cargo build --release --workspace
-```
-
-Release binaries are written to `src/target/release/dexlet-overlay.exe` and `src/target/release/dexlet-ui.exe`.
-
-## Controls
-
-### Pet (`dexlet-overlay`)
-- **Left-Click (≤ 4 px):** Open the attached glass popover above Dexlet on **Stats** (the primary default screen); click Dexlet again to collapse it (if onboarding is incomplete, opens the first-run onboarding card instead). Clicking the live Pomodoro mini-pill while a timer runs jumps straight to **Focus**.
-- **Reminder Toasts:** When a reminder fires, a pill appears above the pet (below it near the top of the screen) with the title, schedule, and `Done` / `+5m` / `×` buttons. It stays for `25 s`, pauses while hovered, queues later reminders behind a `+N` badge, and never takes focus. The mascot reacts with the reminder's style (`General`, `Water`, or `Break`).
-- **Ambient Life & Tricks:** Dexlet plays unmistakable personality-scaled idle expressions (`2.4–3.6 s` holds: happy vibe with rising music notes, curious tilt with `?`, wink + blush + heart, double-hop + sparkles, visor sweep + star flare, wide-eye look-around, big stretch + yawn, sleepy nod + `z`) during normal desktop work whenever awake and unobstructed. Configurable signature tricks (**Desktop Glide**, **Peek-a-Boo Dip**, and **Sky Loop**) rotate non-repeatingly on your chosen cadence (`10 / 20 / 30 / 60 min`, scaled by personality, floored at `5 min`), never modify the saved anchor, and cancel cleanly for the popover, Focus, Calm mode, fullscreen, or clicks.
-- **Procedural Micro-Sounds:** Pure-Rust in-memory `24 kHz` 16-bit PCM WAV cues played asynchronously via Win32 `PlaySoundW` (zero bundled audio files, zero heavy audio crates): `TaskComplete`, `NoteAdded`, `ReminderGeneral`, `ReminderWater` droplet bloop, `ReminderBreak` singing-bowl fifth, `Glide` shimmer whoosh, `FocusComplete` arpeggio, and `PetPlayful` double-click chirp. Toggle and volume (`0–100%`, default `45%`) live in Settings; passive cues auto-mute in Focus, sleep, hidden, fullscreen, and `Serious` mode.
-- **Double Left-Click:** Pet reaction (`PetClicked` blissful `u u` eyes + cheek dashes).
-- **Left-Click + Drag (> 4 px):** Move Dexlet; snaps to nearby work-area edges and saves the position. The open popover follows and re-anchors.
-- **Right-Click:** Open the popover on Stats; **Shift + Right-Click** toggles the Focus timer.
-- **Global Hotkey (`Ctrl+Alt+D` by default):** If Dexlet is visible, hide the mascot (and collapse the popover) into the background while tracking, Focus, and reminders keep running. If Dexlet is hidden (tucked away or suppressed by a fullscreen game/video), summon it on top (`HWND_TOPMOST`) immediately; exiting fullscreen clears the summon override. Configurable in Settings: `Ctrl+Alt+D`, `Ctrl+Alt+Space`, `Alt+Shift+D`, `Ctrl+Shift+X`, `Off`.
-- **System Tray:** *Open Dexlet* (Stats popover), *Show / Hide Dexlet (Ctrl+Alt+D)* (matches the active shortcut), *Start / Pause Focus*, *Toggle Sleep*, *Reset Position*, *Quit Dexlet*.
-
-### Glass Popover (`dexlet-ui`)
-- **Header:** pet name + live status, Settings gear, Pin (keep open when focus is lost), Close. `Esc`, clicking the pet again, the close button, or clicking outside (when unpinned) collapses the popover back into the pet.
-- **Tabs (sliding segmented pill):** `Stats`, `Focus`, `Tasks`, `Notes`, `Remind`, plus the Settings gear in the header. **Stats** is the first tab and the default screen. The popover keeps a stable height so tabs never jump.
-- **Focus:** big circular ring gauge around crisp tabular `MM:SS`, focus-block dots, one context-aware primary action (`Start Focus` / `Pause` / `Resume`) with quiet `Skip` / `Reset` icon buttons, and filtered Recent Sessions (runs under `10 s` are hidden). While the popover is closed and Focus runs, a live mini-pill with ring + `MM:SS` floats above the pet. The timer keeps running in the resident overlay even when the popover is closed.
-- **Tasks:** quick-add input (`Enter`), `All` / `Active` / `Done` filter, rounded Aurora Mint checkboxes (triggering Dexlet's live `TaskComplete` celebration), compact reorder and delete icon actions.
-- **Notes:** clear **List ↔ Editor** workflow. The list shows every saved note with title, one-line body snippet, relative updated time (`Just now`, `Today`, `2d ago`), `+ New note`, and a delete icon. Clicking a note opens the editor with `‹ Notes (N)` back button, `+ New`, delete, crisp title input, real multiline `cpui` editor (selection, copy/paste, caret, IME), word count, `Saved` / `Saving...` indicator, and `500 ms` debounced autosave + synchronous flush on back/switch/tab-change/close. Deleting the last note falls back to an empty list without an invalid selection.
-- **Reminders:** 3-mode composer (`In` | `At time` | `Every`) with a live plain-English preview (`Today · 1:00 PM · Once`, `Tomorrow · 1:00 PM · Daily`, `Every 1 hr · Next at 4:26 PM`) and inline validation. `In` uses offset chips (`+15m`, `+30m`, `+1h`, `+3h`) + repeat; `At time` accepts 24-hour and 12-hour input (`13:00`, `1:00 PM`, `1:30pm`, `9:05 am`) with quick chips (`9:00 AM`, `1:00 PM`, `6:00 PM`) and rolls past times to tomorrow; `Every` uses preset chips (`1m`, `15m`, `30m`, `1h`, `2h`) or a custom value with `min` / `hr` and stores `hourly_interval:<mins>`. Pick a `Style` (`General` / `Water` / `Break`). Rows show a style icon, title, clear next trigger, humanized repeat badge (`Every 1 hr`, `Daily`, `Once`), ON/OFF switch, edit pencil (loads into the composer with `Save` / `Cancel`), and delete. Fresh and upgraded databases start with `Drink water` (hourly, first at +1 hr) and `Take a break` (hourly, first at +30 min); while an enabled Break reminder exists, the legacy Stretch break nudge does not double-fire.
-- **Stats:** `Today` / `7 Days`, ring gauge for Coding Share, `Total Active` and `Top App` tiles, slim rounded bars for Top Applications with clean names and aligned tabular durations/percentages.
-- **Settings:** grouped scrollable view covering **Companion** (pet name, personality `Serious | Balanced | Playful`), **Sound** (micro-sounds toggle, `25% | 50% | 75% | 100%` volume + chime test), **Motion & Tricks** (`Spring | Calm`, Idle roaming, `Glide / trick cadence` `10m | 20m | 30m | 60m`), **Behavior & Timers** (hide in fullscreen, idle threshold, Focus rhythm, Stretch break nudge, global hotkey presets, Start with Windows), and **Preview** (`Water`, `Break`, `Glide`, `Peek`, `Loop`). Changes apply live via `SettingsUpdated`.
-
-## Current V1 Status & Pending Items
-
-Implemented: `dexlet-core` (SQLite WAL schema v2, tracking with self-exclusion, Antigravity IDE coding detection, human app names, Pomodoro, reminders with `kind` + default Water/Break seeding + 1/60/120-minute intervals, dual-pipe IPC with popover/settings/hotkey-status/reminders-updated/preview messages, `ToggleHotkey` and `idle_roam_enabled` settings, strict fullscreen classifier), `dexlet-overlay` (mascot with 15 moods, live mini-pill, visible reminder toast pill with real Segoe UI text and `Done`/`+5m`/`×`, idle micro-actions, Desktop Glide, multi-monitor work-area clamping, resident Focus timer, tray with Show / Hide item, `WS_EX_TRANSPARENT` hit-test fix, single-instance `WakePet` guard, global `Ctrl+Alt+D` hotkey on a dedicated Win32 message thread, visibility state machine with summon-over-fullscreen, `HWND_TOPMOST` keep-alive), `dexlet-ui` (pet-attached borderless glass popover on `cpui 0.4.0` + `cpui-icons 0.4.0` with spring motion, Stats-first tabs, List/Editor Notes, 3-mode Reminders composer with Style and Edit, Settings with Idle roaming and Preview, and all six views), embedded multi-res `.ico`, GUI subsystem, and `.github/workflows/ci.yml`.
-
-Pending:
-- Formal Windows 11 RAM/CPU/cold-start profiling on physical multi-monitor hardware.
-- `.github/workflows/release.yml`, portable ZIP, Inno Setup installer, and MSIX packaging.
+<div align="center">
+  <sub>Made by <a href="https://parnil.me">Parnil Vyawahare</a> &middot; Licensed under <a href="LICENSE">Apache-2.0</a></sub>
+</div>

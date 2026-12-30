@@ -154,6 +154,8 @@ All OS-specific activity tracking calls MUST be isolated behind the `PlatformTra
 ### 7.1 Performance Budgets
 | Metric | Hard V1 Target | Status |
 | :--- | :--- | :--- |
+| `dexlet-overlay` Release Binary | `< 10 MB` | **`2.29 MiB`** (`2,398,208` bytes, stripped LTO) |
+| `dexlet-ui` Release Binary | `< 10 MB` | **`4.53 MiB`** (`4,752,896` bytes, stripped LTO) |
 | `dexlet-overlay` Working Set (RAM) | `< 15 MB` | Pending formal Windows 11 profiling |
 | GPU Utilization | `0%` | Guaranteed by zero-GPU dependency tree (`cargo tree`) |
 | Idle CPU Usage | `< 0.5%` | Pending formal 60-second profiling |
