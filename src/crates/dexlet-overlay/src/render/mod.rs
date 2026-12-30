@@ -1,17 +1,14 @@
 //! CPU-only `tiny-skia` vector rasterizer and `softbuffer` blit pipeline.
 
-pub mod card;
 pub mod expressions;
-pub mod glyphs;
 pub mod mascot;
-pub mod wheel;
+pub mod pill;
 
 use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::hit_test::AlphaHitMask;
-use crate::onboarding::OnboardingState;
-use crate::radial_wheel::RadialWheelState;
 use crate::render::mascot::MascotPose;
+use crate::render::pill::PillState;
 
 /// Horizontal mascot center in logical pixels within the `240 x 240` canvas.
 pub const MASCOT_ANCHOR_X: f32 = 120.0;
@@ -39,18 +36,12 @@ pub struct OverlayRenderer {
     dirty: bool,
     hit_mask: AlphaHitMask,
     pose: MascotPose,
-    wheel: RadialWheelState,
-    onboarding: OnboardingState,
+    pill: PillState,
 }
 
 impl OverlayRenderer {
     /// Allocate a new [`OverlayRenderer`] for the given physical pixel size.
-    pub fn new(
-        width: u32,
-        height: u32,
-        scale_factor: f64,
-        onboarding: OnboardingState,
-    ) -> Option<Self> {
+    pub fn new(width: u32, height: u32, scale_factor: f64) -> Option<Self> {
         let w = width.max(1);
         let h = height.max(1);
         let pixmap = Pixmap::new(w, h)?;
@@ -60,8 +51,7 @@ impl OverlayRenderer {
             dirty: true,
             hit_mask: AlphaHitMask::empty(),
             pose: MascotPose::default(),
-            wheel: RadialWheelState::default(),
-            onboarding,
+            pill: PillState::default(),
         })
     }
 
@@ -104,10 +94,10 @@ impl OverlayRenderer {
         }
     }
 
-    /// Update the radial wheel state, marking dirty **only** if it changed.
-    pub fn set_wheel(&mut self, wheel: RadialWheelState) -> bool {
-        if self.wheel != wheel {
-            self.wheel = wheel;
+    /// Update the live focus mini-pill, marking dirty **only** if it changed.
+    pub fn set_pill(&mut self, pill: PillState) -> bool {
+        if self.pill != pill {
+            self.pill = pill;
             self.dirty = true;
             true
         } else {
@@ -115,15 +105,9 @@ impl OverlayRenderer {
         }
     }
 
-    /// Update the onboarding card state, marking dirty **only** if it changed.
-    pub fn set_onboarding(&mut self, onboarding: OnboardingState) -> bool {
-        if self.onboarding != onboarding {
-            self.onboarding = onboarding;
-            self.dirty = true;
-            true
-        } else {
-            false
-        }
+    /// Current mini-pill state (used for hit-testing).
+    pub fn pill(&self) -> &PillState {
+        &self.pill
     }
 
     /// Returns the alpha hit-test mask from the most recent render pass.
@@ -150,12 +134,7 @@ impl OverlayRenderer {
             &self.pose,
             transform,
         );
-
-        if self.onboarding.active {
-            card::draw_onboarding_card(&mut self.pixmap, &self.onboarding, transform);
-        } else if self.wheel.is_open {
-            wheel::draw_radial_wheel(&mut self.pixmap, &self.wheel, transform);
-        }
+        pill::draw_pill(&mut self.pixmap, &self.pill, transform);
 
         self.hit_mask = AlphaHitMask::from_pixmap(&self.pixmap);
         blit_pixmap_to_buffer(&self.pixmap, surface_buffer);

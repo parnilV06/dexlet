@@ -1,11 +1,11 @@
-//! One-time & recurring reminders manager view (`DashboardTab::Reminders`).
+//! Reminders view: compact quick-add, offset & repeat chips, clean list rows.
 
 use chrono::{DateTime, Local};
-use cpui::{IconName, Style, Ui};
+use cpui::{IconName, Ui};
 use dexlet_core::Reminder;
 
-use crate::theme::{MINT, SLATE};
-use crate::views::{card_style, page_header};
+use crate::theme::MINT;
+use crate::views::{row_style, CONTENT_HEIGHT};
 
 /// Quick trigger offset presets in minutes.
 pub const PRESET_MINUTES: [i64; 4] = [15, 30, 60, 180];
@@ -57,19 +57,15 @@ pub fn show_reminders(
 ) -> Option<ReminderAction> {
     let mut action = None;
 
-    ui.column().fill().p(24).gap(18).children(|ui| {
-        page_header(
-            ui,
-            "Reminders",
-            "Gentle alerts evaluated every 5s without stealing focus",
-        );
-
-        // Creation bar card.
-        ui.container(card_style()).children(|ui| {
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
+    ui.column()
+        .w_fill()
+        .h(CONTENT_HEIGHT)
+        .gap(10)
+        .children(|ui| {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
                 if ui
                     .text_input(title)
-                    .placeholder("Reminder title...")
+                    .placeholder("Remind me to...")
                     .max_length(100)
                     .w_fill()
                     .submitted()
@@ -77,20 +73,22 @@ pub fn show_reminders(
                     action = Some(ReminderAction::Add);
                 }
                 if ui
-                    .button("Add Reminder")
+                    .button("Add reminder")
                     .primary()
+                    .icon_only()
                     .icon(IconName::Plus)
                     .disabled(title.trim().is_empty())
+                    .tooltip("Add reminder")
                     .clicked()
                 {
                     action = Some(ReminderAction::Add);
                 }
             });
 
-            ui.flow().w_fill().gap(10).items_center().children(|ui| {
+            ui.flow().w_fill().gap(6).items_center().children(|ui| {
                 ui.segmented(preset_idx)
                     .small()
-                    .aria_label("Quick trigger offset")
+                    .aria_label("When")
                     .children(|group| {
                         group.item(0, "+15m");
                         group.item(1, "+30m");
@@ -99,7 +97,7 @@ pub fn show_reminders(
                     });
                 ui.segmented(repeat_idx)
                     .small()
-                    .aria_label("Recurrence rule")
+                    .aria_label("Repeat")
                     .children(|group| {
                         group.item(0, "Once");
                         group.item(1, "Daily");
@@ -107,18 +105,23 @@ pub fn show_reminders(
                         group.item(3, "Every 30m");
                     });
             });
-        });
 
-        // Scheduled list.
-        ui.container(card_style().h_fill()).children(|ui| {
             if items.is_empty() {
-                ui.empty("No reminders scheduled")
-                    .icon(IconName::Bell)
-                    .description(
-                        "Pick a quick time offset above to schedule a one-time or recurring ping.",
-                    );
+                ui.column()
+                    .w_fill()
+                    .fill()
+                    .gap(6)
+                    .items_center()
+                    .justify_center()
+                    .children(|ui| {
+                        ui.icon(IconName::Bell)
+                            .size(26)
+                            .text_color(crate::theme::MUTED_SLATE);
+                        ui.text("No reminders yet").muted();
+                        ui.text("Give Dexlet a nudge for later.").text_sm().muted();
+                    });
             } else {
-                ui.scroll().fill().gap(8).pr(4).children(|ui| {
+                ui.scroll().w_fill().fill().gap(6).pr(2).children(|ui| {
                     for item in items {
                         let id = item.id;
                         let when = format_trigger_local(&item.trigger_at);
@@ -130,52 +133,46 @@ pub fn show_reminders(
                         };
 
                         ui.key(id, |ui| {
-                            let row_style = Style::row()
-                                .w_fill()
-                                .px(12)
-                                .py(10)
-                                .gap(10)
-                                .items_center()
-                                .justify_between()
-                                .bg(SLATE)
-                                .rounded(8);
-                            ui.container(row_style).children(|ui| {
-                                ui.column().w_fill().gap(3).children(|ui| {
+                            ui.container(row_style()).children(|ui| {
+                                ui.icon(IconName::AlarmClock).size(15).text_color(
+                                    if item.enabled {
+                                        MINT
+                                    } else {
+                                        crate::theme::MUTED_SLATE
+                                    },
+                                );
+                                ui.column().w_fill().gap(2).children(|ui| {
                                     ui.text(&item.title).font_medium().truncate();
-                                    ui.row().gap(8).items_center().children(|ui| {
-                                        ui.icon(IconName::AlarmClock).size(13).text_color(MINT);
+                                    ui.row().gap(6).items_center().children(|ui| {
                                         ui.text(when).text_sm().muted().tabular_nums(true);
-                                        ui.badge(rule_badge);
+                                        ui.text(rule_badge).text_sm().muted();
                                     });
                                 });
-                                ui.row().gap(8).items_center().children(|ui| {
-                                    let mut enabled = item.enabled;
-                                    if ui
-                                        .switch(&mut enabled, "")
-                                        .aria_label("Enable reminder")
-                                        .changed()
-                                    {
-                                        action = Some(ReminderAction::Toggle(id));
-                                    }
-                                    if ui
-                                        .button("Delete reminder")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Trash)
-                                        .icon_only()
-                                        .tooltip("Delete")
-                                        .clicked()
-                                    {
-                                        action = Some(ReminderAction::Delete(id));
-                                    }
-                                });
+                                let mut enabled = item.enabled;
+                                if ui
+                                    .switch(&mut enabled, "")
+                                    .aria_label("Enable reminder")
+                                    .changed()
+                                {
+                                    action = Some(ReminderAction::Toggle(id));
+                                }
+                                if ui
+                                    .button("Delete reminder")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .icon_only()
+                                    .tooltip("Delete")
+                                    .clicked()
+                                {
+                                    action = Some(ReminderAction::Delete(id));
+                                }
                             });
                         });
                     }
                 });
             }
         });
-    });
 
     action
 }

@@ -40,6 +40,10 @@ impl Default for AppSettings {
                 "wezterm-gui.exe".to_owned(),
                 "idea64.exe".to_owned(),
                 "rustrover64.exe".to_owned(),
+                "antigravity.exe".to_owned(),
+                "antigravityide.exe".to_owned(),
+                "zed.exe".to_owned(),
+                "sublime_text.exe".to_owned(),
             ],
             distraction_apps: Vec::new(),
         }
@@ -107,6 +111,33 @@ pub enum DashboardTab {
     Notepad,
     Reminders,
     Settings,
+}
+
+impl DashboardTab {
+    /// Short CLI slug accepted by `dexlet-ui --tab <slug>`.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ScreenTime => "stats",
+            Self::Pomodoro => "focus",
+            Self::Todos => "tasks",
+            Self::Notepad => "notes",
+            Self::Reminders => "reminders",
+            Self::Settings => "settings",
+        }
+    }
+
+    /// Parse a CLI slug (including legacy aliases) into a [`DashboardTab`].
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "stats" | "screen_time" => Some(Self::ScreenTime),
+            "focus" | "pomodoro" => Some(Self::Pomodoro),
+            "tasks" | "todos" => Some(Self::Todos),
+            "notes" | "notepad" => Some(Self::Notepad),
+            "reminders" => Some(Self::Reminders),
+            "settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
 }
 
 /// Transient mascot reactions triggered from `dexlet-ui` or background schedulers.

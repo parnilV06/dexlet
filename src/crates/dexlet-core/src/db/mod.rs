@@ -394,7 +394,43 @@ impl Storage {
             })
         })?;
 
-        rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+        let mut summary = rows.collect::<Result<Vec<_>, _>>()?;
+        // Rows written by older builds (or swapped display names) may still
+        // mention Dexlet itself; never report the companion as an app.
+        for row in &mut summary {
+            if crate::tracker::is_excluded_self_identity(&row.app_exe, &row.app_display_name) {
+                continue;
+            }
+            if row.app_display_name.trim().is_empty() {
+                row.app_display_name = crate::platform::human_display_name(&row.app_exe);
+            } else {
+                row.app_display_name = crate::platform::human_display_name(&row.app_display_name);
+                if row.app_display_name.trim().is_empty() {
+                    row.app_display_name = crate::platform::human_display_name(&row.app_exe);
+                }
+            }
+        }
+        // Merge rows that collapse to the same display name after cleanup.
+        let mut merged: Vec<AppUsageSummary> = Vec::with_capacity(summary.len());
+        for row in summary {
+            if crate::tracker::is_excluded_self_identity(&row.app_exe, &row.app_display_name) {
+                continue;
+            }
+            if let Some(existing) = merged
+                .iter_mut()
+                .find(|r| r.app_display_name == row.app_display_name)
+            {
+                existing.total_secs = existing.total_secs.saturating_add(row.total_secs);
+            } else {
+                merged.push(row);
+            }
+        }
+        merged.sort_by(|a, b| {
+            b.total_secs
+                .cmp(&a.total_secs)
+                .then_with(|| a.app_display_name.cmp(&b.app_display_name))
+        });
+        Ok(merged)
     }
 
     // -----------------------------------------------------------------------
@@ -1024,6 +1060,38 @@ mod tests {
         assert_eq!(summary[0].total_secs, 1800);
         assert_eq!(summary[1].app_exe, "Code.exe");
         assert_eq!(summary[1].total_secs, 1500);
+    }
+
+    #[test]
+    fn daily_usage_summary_hides_dexlet_self_rows_and_polishes_names() {
+        let storage = Storage::open_in_memory().unwrap();
+        let day = "2026-12-15T09:00:00+05:30";
+        for (exe, name, secs) in [
+            ("dexlet-overlay.exe", "Dexlet", 120),
+            ("Dexlet-UI.EXE", "Dexlet UI", 90),
+            ("Dexlet Overlay", "Dexlet Overlay", 30),
+            ("legacy.exe", "dexlet ui", 20),
+            ("SnippingTool.exe", "SnippingTool.exe", 60),
+            ("WhatsApp.Root", "WhatsApp.Root", 300),
+            ("Code.exe", "Visual Studio Code", 600),
+        ] {
+            storage
+                .insert_or_extend_usage_session(None, exe, name, day, day, secs)
+                .unwrap();
+        }
+
+        let summary = storage.daily_usage_summary("2026-12-15").unwrap();
+        let names: Vec<&str> = summary
+            .iter()
+            .map(|r| r.app_display_name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["Visual Studio Code", "WhatsApp", "Snipping Tool"]
+        );
+        assert!(summary
+            .iter()
+            .all(|r| !r.app_exe.to_ascii_lowercase().contains("dexlet")));
     }
 
     #[test]

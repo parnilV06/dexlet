@@ -1,10 +1,11 @@
-//! Pomodoro Focus Timer view (`DashboardTab::Pomodoro`).
+//! Focus timer view: circular arc gauge, block dots, one context-aware CTA.
 
-use cpui::{IconName, Style, Ui};
+use cpui::{IconName, Ui};
 use dexlet_core::{PomodoroPhase, PomodoroSessionRecord};
 
-use crate::theme::{filter_recent_sessions, format_duration_hm, format_mm_ss, MINT, SLATE};
-use crate::views::{card_style, page_header};
+use crate::theme::TRACK;
+use crate::theme::{filter_recent_sessions, format_duration_hm, format_mm_ss, phase_label, MINT};
+use crate::views::{dot, ring_gauge, row_style, section_label, CONTENT_HEIGHT};
 
 /// User actions emitted from the Focus Timer view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,57 +29,54 @@ pub struct FocusData {
     pub recent_sessions: Vec<PomodoroSessionRecord>,
 }
 
-/// Render the Focus Timer view, returning any button action clicked this frame.
+/// Render the Focus view, returning any button action clicked this frame.
 pub fn show_focus(ui: &mut Ui<'_>, data: &FocusData) -> Option<FocusAction> {
     let mut action = None;
+    let is_idle = data.phase == PomodoroPhase::Idle;
+    let display_secs = if is_idle {
+        data.default_focus_secs
+    } else {
+        data.remaining_secs
+    };
+    let phase_caption = match data.phase {
+        PomodoroPhase::Idle => "Ready",
+        PomodoroPhase::Focus => "Focus",
+        PomodoroPhase::ShortBreak => "Short break",
+        PomodoroPhase::LongBreak => "Long break",
+    };
 
-    ui.column().fill().p(24).gap(18).children(|ui| {
-        page_header(
-            ui,
-            "Focus Timer",
-            "Synced live with Dexlet's headphones mood and local history",
-        );
+    ui.column()
+        .w_fill()
+        .h(CONTENT_HEIGHT)
+        .gap(12)
+        .items_center()
+        .children(|ui| {
+            ring_gauge(
+                ui,
+                168.0,
+                9.0,
+                data.progress as f32,
+                &format_mm_ss(display_secs),
+                Some(phase_caption),
+            );
 
-        // Centered timer card.
-        ui.container(card_style().p(24).gap(16).items_center()).children(|ui| {
-            let (phase_label, is_active) = match data.phase {
-                PomodoroPhase::Idle => ("Idle", false),
-                PomodoroPhase::Focus => ("Focus", true),
-                PomodoroPhase::ShortBreak => ("Short Break", true),
-                PomodoroPhase::LongBreak => ("Long Break", true),
-            };
-            if is_active {
-                ui.badge(phase_label).primary();
-            } else {
-                ui.badge(phase_label);
-            }
-
-            let display_secs = if data.phase == PomodoroPhase::Idle {
-                data.default_focus_secs
-            } else {
-                data.remaining_secs
-            };
-            ui.text(format_mm_ss(display_secs))
-                .text_size(52)
-                .font_bold()
-                .tabular_nums(true);
-
-            ui.container(Style::column().w_fill().max_w(420).gap(8).items_center()).children(|ui| {
-                ui.progress(data.progress);
-                ui.text(format_args!(
-                    "Focus block {} / 4 toward Long Break",
-                    data.completed_blocks % 4
-                ))
-                .text_sm()
-                .muted()
-                .tabular_nums(true);
+            // Focus-block dots: filled for the current cycle, quiet slate otherwise.
+            ui.row().gap(7).items_center().children(|ui| {
+                let done = data.completed_blocks % 4;
+                for i in 0..4u32 {
+                    dot(ui, if i < done { MINT } else { TRACK });
+                }
             });
 
-            // Context-aware primary CTA: NEVER show Start Focus and Pause side-by-side.
-            let is_idle = data.phase == PomodoroPhase::Idle;
-            ui.row().gap(10).items_center().children(|ui| {
+            // One primary action for the current state, plus quiet icon actions.
+            ui.row().gap(8).items_center().children(|ui| {
                 if is_idle {
-                    if ui.button("Start Focus").primary().icon(IconName::Play).clicked() {
+                    if ui
+                        .button("Start Focus")
+                        .primary()
+                        .icon(IconName::Play)
+                        .clicked()
+                    {
                         action = Some(FocusAction::Start);
                     }
                 } else if data.is_running {
@@ -91,9 +89,11 @@ pub fn show_focus(ui: &mut Ui<'_>, data: &FocusData) -> Option<FocusAction> {
 
                 if ui
                     .button("Skip")
-                    .outline()
+                    .ghost()
+                    .icon_only()
                     .icon(IconName::SkipForward)
                     .disabled(is_idle)
+                    .tooltip("Skip this phase")
                     .clicked()
                 {
                     action = Some(FocusAction::Skip);
@@ -101,63 +101,56 @@ pub fn show_focus(ui: &mut Ui<'_>, data: &FocusData) -> Option<FocusAction> {
                 if ui
                     .button("Reset")
                     .ghost()
+                    .icon_only()
                     .icon(IconName::RotateCcw)
                     .disabled(is_idle)
+                    .tooltip("Reset focus")
                     .clicked()
                 {
                     action = Some(FocusAction::Reset);
                 }
             });
-        });
 
-        // Filtered Recent Sessions card (hides aborted runs < 10s).
-        let filtered = filter_recent_sessions(&data.recent_sessions);
-        ui.container(card_style().h_fill()).children(|ui| {
-            ui.heading("Recent Sessions");
-            if filtered.is_empty() {
-                ui.empty("No completed sessions yet")
-                    .icon(IconName::Timer)
-                    .description("Completed focus blocks and breaks appear here. Brief aborted runs under 10s are hidden.");
-            } else {
-                ui.scroll().fill().gap(8).pr(4).children(|ui| {
-                    for rec in &filtered {
-                        let phase_name = match rec.phase.as_str() {
-                            "focus" => "Focus",
-                            "short_break" => "Short Break",
-                            "long_break" => "Long Break",
-                            other => other,
-                        };
-                        let dur = format_duration_hm(rec.actual_secs);
+            ui.spacer();
 
-                        ui.key(rec.id, |ui| {
-                            let row_style = Style::row()
-                                .w_fill()
-                                .px(12)
-                                .py(10)
-                                .items_center()
-                                .justify_between()
-                                .bg(SLATE)
-                                .rounded(8);
-                            ui.container(row_style).children(|ui| {
-                                ui.row().gap(8).items_center().children(|ui| {
-                                    ui.icon(IconName::Clock).size(15).text_color(MINT);
-                                    ui.text(phase_name).font_medium();
-                                });
-                                ui.row().gap(10).items_center().children(|ui| {
+            // Recent sessions, hiding brief accidental runs.
+            let filtered = filter_recent_sessions(&data.recent_sessions);
+            ui.column().w_fill().h(150.0).gap(6).children(|ui| {
+                section_label(ui, "Recent");
+                if filtered.is_empty() {
+                    ui.text("Finished sessions will show up here.")
+                        .text_sm()
+                        .muted();
+                } else {
+                    ui.scroll().w_fill().fill().gap(6).pr(2).children(|ui| {
+                        for rec in &filtered {
+                            let is_focus = rec.phase == "focus";
+                            let icon = if is_focus {
+                                IconName::Timer
+                            } else {
+                                IconName::Coffee
+                            };
+                            let dur = format_duration_hm(rec.actual_secs);
+                            ui.key(rec.id, |ui| {
+                                ui.container(row_style()).children(|ui| {
+                                    ui.icon(icon).size(15).text_color(if is_focus {
+                                        MINT
+                                    } else {
+                                        TRACK
+                                    });
+                                    ui.text(phase_label(&rec.phase)).font_medium();
+                                    ui.spacer();
                                     ui.text(dur).text_sm().muted().tabular_nums(true);
                                     if rec.completed {
-                                        ui.badge("Done").primary();
-                                    } else {
-                                        ui.badge("Stopped");
+                                        ui.icon(IconName::Check).size(14).text_color(MINT);
                                     }
                                 });
                             });
-                        });
-                    }
-                });
-            }
+                        }
+                    });
+                }
+            });
         });
-    });
 
     action
 }

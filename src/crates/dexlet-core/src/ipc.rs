@@ -46,6 +46,30 @@ pub enum IpcMessage {
     },
     /// Wake the mascot from `Sleep` mode.
     WakePet,
+    /// Open (or re-anchor) the pet-attached glass popover on `tab`.
+    /// `dx`/`dy` are the popover top-left offsets in logical pixels from the
+    /// top-left of the pet monitor's work area; `work_w`/`work_h` identify the
+    /// monitor in logical pixels so mixed-DPI layouts pick the right screen.
+    OpenPopover {
+        tab: DashboardTab,
+        dx: i32,
+        dy: i32,
+        work_w: i32,
+        work_h: i32,
+    },
+    /// Ask the popover to collapse gracefully back into the pet.
+    ClosePopover,
+    /// Settings or pet identity changed on disk; reload live.
+    SettingsUpdated,
+    /// First-run onboarding popover: ask for the pet's name.
+    OpenOnboarding {
+        dx: i32,
+        dy: i32,
+        work_w: i32,
+        work_h: i32,
+    },
+    /// Ask the popover to start, pause, or resume Focus.
+    TogglePomodoro,
     /// Lightweight liveness probe.
     Ping,
 }
@@ -444,6 +468,22 @@ mod tests {
                 is_running: true,
             },
             IpcMessage::WakePet,
+            IpcMessage::OpenPopover {
+                tab: DashboardTab::Todos,
+                dx: 12,
+                dy: -420,
+                work_w: 1920,
+                work_h: 1032,
+            },
+            IpcMessage::ClosePopover,
+            IpcMessage::SettingsUpdated,
+            IpcMessage::OpenOnboarding {
+                dx: 12,
+                dy: -420,
+                work_w: 1920,
+                work_h: 1032,
+            },
+            IpcMessage::TogglePomodoro,
             IpcMessage::Ping,
         ];
 
