@@ -12,8 +12,13 @@ export const SITE_CONFIG = {
   // TODO: Replace with your production domain (no trailing slash).
   siteUrl: "https://dexlet.app",
 
-  // TODO: Replace with your public GitHub repository URL.
-  githubRepoUrl: "https://github.com/your-org/dexlet",
+  // Real GitHub repository URL from `git remote get-url origin`.
+  githubRepoUrl: "https://github.com/parnilV06/dexlet",
+  githubIssuesUrl: "https://github.com/parnilV06/dexlet/issues",
+
+  // Author credit link in footer.
+  authorName: "Parnil Vyawahare",
+  authorUrl: "https://parnil.me",
 
   // TODO: Paste your live Microsoft Store listing URL when published.
   // Leaving this empty shows a clean "Coming soon — placeholder link" state.
@@ -34,7 +39,7 @@ export const SITE_CONFIG = {
   testCount: 110,
   msrv: "1.89+",
   targetOs: "Windows 11 x64",
-  license: "MIT",
+  license: "MIT OR Apache-2.0",
   cargoLicense: "MIT OR Apache-2.0",
   dbPathWindows: "%LOCALAPPDATA%\\Dexlet\\dexlet.db",
 

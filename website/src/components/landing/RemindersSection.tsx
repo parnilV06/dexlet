@@ -2,6 +2,7 @@
 
 import { Coffee, Droplet } from "lucide-react";
 import { useState } from "react";
+import { RevealOnView } from "./RevealOnView";
 
 interface RemindersSectionProps {
   reminderMode: "water" | "break";
@@ -30,17 +31,21 @@ export function RemindersSection({
         : `Every ${everyInterval.replace("m", " min").replace("h", " hr")} · Repeats continuously`;
 
   return (
-    <section id="reminders" data-section="reminders" className="px-6 py-24 lg:py-32">
-      <div className="mx-auto grid max-w-[1140px] items-center gap-10 lg:grid-cols-12 lg:gap-12">
-        <div className="order-2 space-y-7 lg:order-1 lg:col-span-7">
-          <div className="max-w-[520px] space-y-3">
-            <p className="text-[12px] font-medium uppercase tracking-[0.14em] text-[#2AEAB9]/85">
+    <section
+      id="reminders"
+      data-section="reminders"
+      className="snap-section flex min-h-[100dvh] items-center px-6 pb-8 pt-20 lg:h-[100dvh]"
+    >
+      <RevealOnView className="mx-auto grid w-full max-w-[1100px] items-center gap-8 lg:grid-cols-12 lg:gap-10">
+        <div className="order-2 space-y-5 lg:order-1 lg:col-span-7">
+          <div className="max-w-[520px] space-y-2">
+            <p className="text-[11.5px] font-medium uppercase tracking-[0.14em] text-[#2AEAB9]/85">
               Gentle Reminders
             </p>
-            <h2 className="text-[32px] font-semibold leading-[1.1] tracking-[-0.03em] text-[#E9F5F2] sm:text-[40px]">
+            <h2 className="text-[28px] font-semibold leading-[1.1] tracking-[-0.03em] text-[#E9F5F2] sm:text-[36px]">
               Nudges you&rsquo;ll actually notice.
             </h2>
-            <p className="text-[15.5px] leading-[1.6] text-[#8AA0AE]">
+            <p className="text-[14.5px] leading-[1.55] text-[#8AA0AE]">
               Editable hourly water and break reminders arrive with custom animations and a quiet
               toast pill right above Dexlet&mdash;without ever stealing keyboard focus.
             </p>
@@ -50,7 +55,7 @@ export function RemindersSection({
             <button
               type="button"
               onClick={() => onChangeReminderMode("water")}
-              className={`btn-ghost flex items-center gap-2 px-4 py-2 text-[13px] font-medium text-[#CBEFEB] ${
+              className={`btn-ghost flex items-center gap-2 px-4 py-2 text-[12.5px] font-medium text-[#CBEFEB] ${
                 reminderMode === "water"
                   ? "border-[#2AEAB9]/50 bg-[#2AEAB9]/[0.09]"
                   : "border-[#2AEAB9]/25 hover:border-[#2AEAB9]/50"
@@ -62,7 +67,7 @@ export function RemindersSection({
             <button
               type="button"
               onClick={() => onChangeReminderMode("break")}
-              className={`btn-ghost flex items-center gap-2 px-4 py-2 text-[13px] font-medium text-[#CBEFEB] ${
+              className={`btn-ghost flex items-center gap-2 px-4 py-2 text-[12.5px] font-medium text-[#CBEFEB] ${
                 reminderMode === "break"
                   ? "border-[#CBEFEB]/45 bg-white/[0.08]"
                   : "border-[#CBEFEB]/20 hover:border-[#CBEFEB]/45"
@@ -73,7 +78,7 @@ export function RemindersSection({
             </button>
           </div>
 
-          <div className="glass-card w-full max-w-[430px] space-y-4 p-5">
+          <div className="glass-card w-full max-w-[420px] space-y-3.5 p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-medium text-[#CBEFEB]">3-Mode Composer</span>
               <div className="seg-track">
@@ -123,7 +128,7 @@ export function RemindersSection({
                     aria-label="Trigger time"
                     value={atTime}
                     onChange={(e) => setAtTime(e.target.value)}
-                    className="font-mono-code flex-1 rounded-xl border border-white/10 bg-[#040d15]/80 px-3 py-2 text-[13px] text-[#E9F5F2] focus:border-[#2AEAB9]/50 focus:outline-none"
+                    className="font-mono-code flex-1 rounded-xl border border-white/10 bg-[#040d15]/80 px-3 py-1.5 text-[13px] text-[#E9F5F2] focus:border-[#2AEAB9]/50 focus:outline-none"
                   />
                   <span className="rounded-full bg-[#2AEAB9]/12 px-2.5 py-1 text-[11px] text-[#2AEAB9]">
                     Once
@@ -159,14 +164,14 @@ export function RemindersSection({
         </div>
 
         <div className="order-1 flex flex-col items-center justify-center lg:order-2 lg:col-span-5">
-          <div id="anchor-reminders" className="mascot-slot flex w-full max-w-[280px] items-center justify-center" />
+          <div id="anchor-reminders" className="mascot-slot flex w-full max-w-[260px] items-center justify-center" />
           <p className="mt-2 text-[12px] text-[#8AA0AE]/75">
             {reminderMode === "water"
               ? "Floating droplet & toast pill"
               : "Steamy mug & blissful u u eyes"}
           </p>
         </div>
-      </div>
+      </RevealOnView>
     </section>
   );
 }

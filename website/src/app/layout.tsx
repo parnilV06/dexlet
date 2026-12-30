@@ -43,8 +43,11 @@ export const metadata: Metadata = {
     "tiny-skia",
   ],
   icons: {
-    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
-    shortcut: "/icon.svg",
+    icon: [
+      { url: "/favicon.ico", sizes: "32x32", type: "image/x-icon" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    shortcut: "/favicon.ico",
   },
   openGraph: {
     type: "website",
@@ -73,7 +76,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      className={`${plusJakartaSans.variable} ${jetBrainsMono.variable} scroll-smooth`}
+      data-scroll-behavior="smooth"
+      className={`${plusJakartaSans.variable} ${jetBrainsMono.variable}`}
     >
       <body className="selection:bg-[#2AEAB9]/25 selection:text-[#E9F5F2]">
         <MotionProvider>

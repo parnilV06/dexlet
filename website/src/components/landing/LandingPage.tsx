@@ -11,6 +11,7 @@ import { DocsGatewaySection } from "./DocsGatewaySection";
 import { DownloadCtaSection } from "./DownloadCtaSection";
 import { FOCUS_TOTAL_SECS, FocusSection, formatMMSS } from "./FocusSection";
 import { HeroSection } from "./HeroSection";
+import { OpenSourceSection } from "./OpenSourceSection";
 import { RemindersSection } from "./RemindersSection";
 import { SpecsSection } from "./SpecsSection";
 import { StatsSection } from "./StatsSection";
@@ -21,6 +22,7 @@ export function LandingPage() {
   const mascotRef = useRef<MascotHandle | null>(null);
   const beat1Ref = useRef<HTMLDivElement | null>(null);
   const beat2Ref = useRef<HTMLDivElement | null>(null);
+  const beat2ActionsRef = useRef<HTMLDivElement | null>(null);
   const scrollCueRef = useRef<HTMLDivElement | null>(null);
   const miniPillRef = useRef<HTMLDivElement | null>(null);
   const toastPillRef = useRef<HTMLDivElement | null>(null);
@@ -36,18 +38,26 @@ export function LandingPage() {
   const [focusRunning, setFocusRunning] = useState(false);
 
   useEffect(() => {
+    document.documentElement.classList.add("landing-snap");
+    return () => document.documentElement.classList.remove("landing-snap");
+  }, []);
+
+  useEffect(() => {
     if (!focusRunning) return;
     const id = setInterval(() => {
-      setFocusRemaining((prev) => {
-        if (prev > 1) return prev - 1;
-        setFocusRunning(false);
-        mascotRef.current?.celebrate();
-        showToast("Focus session complete!");
-        return 0;
-      });
+      setFocusRemaining((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => clearInterval(id);
-  }, [focusRunning, showToast]);
+  }, [focusRunning]);
+
+  // Trigger completion side effects cleanly outside state updater (zero React warnings)
+  useEffect(() => {
+    if (focusRunning && focusRemaining === 0) {
+      setFocusRunning(false);
+      mascotRef.current?.celebrate();
+      showToast("Focus session complete!");
+    }
+  }, [focusRemaining, focusRunning, showToast]);
 
   const handleActiveSectionChange = useCallback((section: string) => {
     sectionRef.current = section;
@@ -55,19 +65,23 @@ export function LandingPage() {
   }, []);
 
   const handleHeroProgressChange = useCallback((bp: number) => {
-    const beat1Out = Math.max(0, Math.min(1, (bp - 0.26) / 0.3));
-    const beat2In = Math.max(0, Math.min(1, (bp - 0.34) / 0.28));
+    const beat1Out = Math.max(0, Math.min(1, (bp - 0.16) / 0.24));
+    const beat2In = Math.max(0, Math.min(1, (bp - 0.30) / 0.26));
+
     if (beat1Ref.current) {
       beat1Ref.current.style.opacity = (1 - beat1Out).toFixed(3);
-      beat1Ref.current.style.transform = `translate3d(0, ${(-beat1Out * 42).toFixed(1)}px, 0) scale(${(1 - beat1Out * 0.06).toFixed(3)})`;
+      beat1Ref.current.style.transform = `translate3d(0, ${(-beat1Out * 36).toFixed(1)}px, 0) scale(${(1 - beat1Out * 0.05).toFixed(3)})`;
     }
     if (beat2Ref.current) {
       beat2Ref.current.style.opacity = beat2In.toFixed(3);
-      beat2Ref.current.style.transform = `translate3d(0, ${((1 - beat2In) * 30).toFixed(1)}px, 0)`;
-      beat2Ref.current.style.pointerEvents = beat2In > 0.5 ? "auto" : "none";
+      beat2Ref.current.style.transform = `translate3d(0, ${((1 - beat2In) * 24).toFixed(1)}px, 0)`;
+    }
+    if (beat2ActionsRef.current) {
+      // Strictly enable pointer events ONLY on the actual button row once solidly visible
+      beat2ActionsRef.current.style.pointerEvents = beat2In > 0.65 ? "auto" : "none";
     }
     if (scrollCueRef.current) {
-      scrollCueRef.current.style.opacity = bp > 0.12 ? "0" : "1";
+      scrollCueRef.current.style.opacity = bp > 0.14 ? "0" : "1";
     }
   }, []);
 
@@ -75,12 +89,12 @@ export function LandingPage() {
     const current = sectionRef.current;
     if (miniPillRef.current) {
       miniPillRef.current.style.left = `${info.x}px`;
-      miniPillRef.current.style.top = `${info.y - info.size * 0.66}px`;
+      miniPillRef.current.style.top = `${info.y - info.size * 0.68}px`;
       miniPillRef.current.classList.toggle("visible", current === "focus" && !isGliding);
     }
     if (toastPillRef.current) {
       toastPillRef.current.style.left = `${info.x}px`;
-      toastPillRef.current.style.top = `${info.y - info.size * 0.62}px`;
+      toastPillRef.current.style.top = `${info.y - info.size * 0.65}px`;
       toastPillRef.current.classList.toggle("visible", current === "reminders" && !isGliding);
     }
   }, []);
@@ -105,11 +119,9 @@ export function LandingPage() {
 
   return (
     <>
-      {/* Ambient Background & Tactile Grain */}
       <div className="ambient-bg" aria-hidden="true" />
       <div className="grain-overlay" aria-hidden="true" />
 
-      {/* Persistent Procedural 3D Mascot (landing page only) */}
       <MascotCanvas
         ref={mascotRef}
         reminderMode={reminderMode}
@@ -208,6 +220,7 @@ export function LandingPage() {
         <HeroSection
           beat1Ref={beat1Ref}
           beat2Ref={beat2Ref}
+          beat2ActionsRef={beat2ActionsRef}
           scrollCueRef={scrollCueRef}
           onOpenDownload={() => setDownloadOpen(true)}
         />
@@ -218,10 +231,8 @@ export function LandingPage() {
           remaining={focusRemaining}
           running={focusRunning}
           onToggleRun={() => {
-            setFocusRunning((prev) => {
-              if (!prev) mascotRef.current?.hop(140);
-              return !prev;
-            });
+            if (!focusRunning) mascotRef.current?.hop(140);
+            setFocusRunning((prev) => !prev);
           }}
           onSkip={() => {
             setFocusRunning(false);
@@ -245,6 +256,7 @@ export function LandingPage() {
           onPreviewGlide={() => mascotRef.current?.startGlide()}
         />
         <DocsGatewaySection />
+        <OpenSourceSection />
         <DownloadCtaSection onOpenDownload={() => setDownloadOpen(true)} />
       </main>
 

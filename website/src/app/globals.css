@@ -25,8 +25,8 @@
   box-sizing: border-box;
 }
 
-html {
-  scroll-behavior: smooth;
+html.landing-snap {
+  scroll-snap-type: y proximity;
 }
 
 html,
@@ -36,9 +36,13 @@ body {
   background-color: var(--bg-abyss);
   color: var(--text-primary);
   font-family: var(--font-plus-jakarta), "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-  overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* IMPORTANT: use overflow-x: clip (NOT hidden) so position: sticky works cleanly in Chromium */
+body {
+  overflow-x: clip;
 }
 
 .font-mono-code {
@@ -47,6 +51,26 @@ body {
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle spring scroll stop per landing section */
+.snap-section {
+  scroll-snap-align: start;
+}
+
+/* Spring-eased section entrance */
+.reveal-spring {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0) scale(0.985);
+  transition:
+    opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.65s cubic-bezier(0.2, 1.12, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.reveal-spring.in-view {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
 }
 
 /* Subtle tactile SVG noise overlay */
@@ -82,15 +106,15 @@ body {
     linear-gradient(180deg, #05111b 0%, #040d15 40%, #040d15 100%);
 }
 
-/* Sticky 2-beat hero text fade mask so the giant 3D mascot overlaps lower center cleanly */
+/* Sticky 2-beat hero text fade mask */
 .hero-wordmark {
-  font-size: clamp(3.6rem, 13.5vw, 12rem);
+  font-size: clamp(3.4rem, 12.2vw, 10.75rem);
   font-weight: 800;
   letter-spacing: -0.04em;
   line-height: 0.92;
   color: #e9f5f2;
-  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0.25) 100%);
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0.25) 100%);
+  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 58%, rgba(0, 0, 0, 0.28) 100%);
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 58%, rgba(0, 0, 0, 0.28) 100%);
 }
 
 .hero-beat {
@@ -226,7 +250,7 @@ body {
 }
 
 .seg-btn {
-  padding: 6px 12px;
+  padding: 5px 11px;
   font-size: 12px;
   font-weight: 500;
   border-radius: 999px;
@@ -360,23 +384,13 @@ body {
   color: #f3c892;
 }
 
-/* Calm mode kills ambient CSS animations */
-body.calm-motion .fog-blob,
-body.calm-motion .scroll-cue {
-  animation: none !important;
-}
-
-body.calm-motion {
-  scroll-behavior: auto;
-}
-
 /* Anchor slots reserve clean empty space for the floating 3D mascot */
 .mascot-slot {
-  min-height: 220px;
+  min-height: 190px;
 }
 @media (min-width: 1024px) {
   .mascot-slot {
-    min-height: 300px;
+    min-height: 260px;
   }
 }
 
