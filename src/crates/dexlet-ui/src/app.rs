@@ -12,8 +12,8 @@ use cpui::{App, AppControl, IconName, Key, Style, Ui, Window};
 use dexlet_core::db::sanitize_pet_name;
 use dexlet_core::{
     send_ipc_message, AppSettings, AppUsageSummary, DashboardTab, IpcMessage, IpcServer, Note,
-    PetReaction, PomodoroCommand, PomodoroPhase, Reminder, ReminderKind, Storage, TodoItem,
-    ToggleHotkey, DEFAULT_PIPE_NAME, UI_PIPE_NAME,
+    PetReaction, PomodoroCommand, PomodoroPhase, Reminder, ReminderKind, SoundCue, Storage,
+    TodoItem, ToggleHotkey, DEFAULT_PIPE_NAME, UI_PIPE_NAME,
 };
 
 use crate::autostart;
@@ -644,6 +644,12 @@ impl DashboardApp {
                     self.notes.push(note);
                     self.load_note(id);
                     self.notes_mode = NotesMode::Editor;
+                    let _ = send_ipc_message(
+                        DEFAULT_PIPE_NAME,
+                        &IpcMessage::PlaySound {
+                            cue: SoundCue::NoteAdded,
+                        },
+                    );
                 }
             }
             NoteAction::Delete(id) => {
@@ -765,6 +771,26 @@ impl DashboardApp {
                     self.notify_settings_updated();
                 }
             }
+            SettingsAction::SetPersonality(personality) => {
+                self.settings.pet_personality = personality;
+                self.persist_settings();
+            }
+            SettingsAction::ToggleSound(enabled) => {
+                self.settings.sound_enabled = enabled;
+                self.persist_settings();
+            }
+            SettingsAction::SetSoundVolume(volume) => {
+                self.settings.sound_volume = volume.min(100);
+                self.persist_settings();
+            }
+            SettingsAction::TestSound => {
+                let _ = send_ipc_message(
+                    DEFAULT_PIPE_NAME,
+                    &IpcMessage::PlaySound {
+                        cue: SoundCue::TaskComplete,
+                    },
+                );
+            }
             SettingsAction::ToggleFullscreen(enabled) => {
                 self.settings.hide_in_fullscreen = enabled;
                 self.persist_settings();
@@ -802,6 +828,10 @@ impl DashboardApp {
             }
             SettingsAction::ToggleIdleRoam(enabled) => {
                 self.settings.idle_roam_enabled = enabled;
+                self.persist_settings();
+            }
+            SettingsAction::SetRoamInterval(mins) => {
+                self.settings.roam_interval_mins = mins;
                 self.persist_settings();
             }
             SettingsAction::TriggerPreview(preview) => {
@@ -1299,6 +1329,7 @@ impl App for DashboardApp {
                 | IpcMessage::TriggerReaction { .. }
                 | IpcMessage::RemindersUpdated
                 | IpcMessage::TriggerPreview { .. }
+                | IpcMessage::PlaySound { .. }
                 | IpcMessage::WakePet
                 | IpcMessage::Ping => {}
             }

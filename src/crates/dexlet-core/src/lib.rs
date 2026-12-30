@@ -18,8 +18,9 @@ pub use ipc::{
     UI_PIPE_NAME,
 };
 pub use models::{
-    AppSettings, AppUsageSummary, DashboardTab, Note, PetProfile, PetReaction, PomodoroCommand,
-    PomodoroSessionRecord, PreviewKind, Reminder, ReminderKind, TodoItem, ToggleHotkey,
+    normalize_roam_interval_mins, AppSettings, AppUsageSummary, DashboardTab, Note, PetPersonality,
+    PetProfile, PetReaction, PomodoroCommand, PomodoroSessionRecord, PreviewKind, Reminder,
+    ReminderKind, SoundCue, TodoItem, ToggleHotkey, ROAM_INTERVAL_PRESETS,
 };
 pub use platform::{default_platform_tracker, ActiveWindowInfo, PlatformTracker};
 pub use pomodoro::{PomodoroEngine, PomodoroEvent, PomodoroPhase};

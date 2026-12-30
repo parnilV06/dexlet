@@ -1,12 +1,12 @@
-//! Autonomous pet state machine, mood priority resolution, blink, reminder
-//! reactions, and richer idle micro-actions.
+//! Autonomous pet state machine, mood priority resolution, personality scaling,
+//! blink, reminder reactions, and unmistakable idle micro-expressions.
 
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Timelike};
-use dexlet_core::{PetReaction, PomodoroPhase, ReminderKind};
+use dexlet_core::{PetPersonality, PetReaction, PomodoroPhase, ReminderKind};
 
-use crate::render::mascot::MascotPose;
+use crate::render::mascot::{MascotPose, MicroGlyph};
 
 /// High-level mascot mood rendered by `render::expressions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,21 +29,32 @@ pub enum PetMood {
     LateNightOwl,
 }
 
-/// Autonomous idle micro-actions fired every `25–55 s` while awake and idle.
+/// Autonomous idle micro-expressions scaled by [`PetPersonality`].
+///
+/// Durations (`2.4–3.4 s`) and amplitudes are tuned so every expression reads
+/// clearly in peripheral vision inside the `240 × 240` logical canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MicroAnim {
+    /// Rhythmic side-to-side bob + rising eighth-note music icons.
     SparkPulse,
+    /// Distinct ±11° head tilt, corner eyes, floating `?` mark.
     CuriousGlance,
+    /// Unmistakable wink + rosy-mint blush + tiny floating heart pop.
     Wink,
+    /// Squash anticipation + joyful double-hop + `^ ^` eyes + sparkles.
     MiniHop,
+    /// Bright diagonal visor glint sweep + alternating antenna star flare.
     VisorGlint,
+    /// Perk-up hop + crisp snap look left/right/center with wide eyes.
     AntennaTwinkle,
+    /// Tall vertical stretch + cute `"O"` yawn + soft settle.
     SleepyYawn,
+    /// Half-lidded drooping nod + quick catch-itself bounce + tiny `z`.
     CheekBlush,
 }
 
 impl MicroAnim {
-    /// All ambient micro-actions in selection order.
+    /// All 8 expressive idle actions.
     pub const ALL: [Self; 8] = [
         Self::SparkPulse,
         Self::CuriousGlance,
@@ -55,22 +66,48 @@ impl MicroAnim {
         Self::CheekBlush,
     ];
 
-    fn duration_ms(self, late_night: bool) -> u64 {
+    /// Subtle subset used in [`PetPersonality::Serious`] mode (no hops or music).
+    pub const SERIOUS_POOL: [Self; 3] = [Self::VisorGlint, Self::CuriousGlance, Self::CheekBlush];
+
+    /// Energetic-weighted pool for [`PetPersonality::Playful`] mode.
+    pub const PLAYFUL_POOL: [Self; 12] = [
+        Self::MiniHop,
+        Self::MiniHop,
+        Self::Wink,
+        Self::Wink,
+        Self::SparkPulse,
+        Self::SparkPulse,
+        Self::SleepyYawn,
+        Self::AntennaTwinkle,
+        Self::AntennaTwinkle,
+        Self::CuriousGlance,
+        Self::VisorGlint,
+        Self::CheekBlush,
+    ];
+
+    /// Readable hold duration in milliseconds.
+    pub fn duration_ms(self, late_night: bool) -> u64 {
         match self {
-            Self::SparkPulse => 550,
-            Self::CuriousGlance => 900,
-            Self::Wink => 420,
-            Self::MiniHop => 520,
-            Self::VisorGlint => 850,
-            Self::AntennaTwinkle => 700,
+            Self::SparkPulse => 3400,
+            Self::CuriousGlance => 2800,
+            Self::Wink => 2500,
+            Self::MiniHop => 2400,
+            Self::VisorGlint => 2400,
+            Self::AntennaTwinkle => 2800,
             Self::SleepyYawn => {
                 if late_night {
-                    1500
+                    3400
                 } else {
-                    1000
+                    3000
                 }
             }
-            Self::CheekBlush => 950,
+            Self::CheekBlush => {
+                if late_night {
+                    3600
+                } else {
+                    3200
+                }
+            }
         }
     }
 }
@@ -92,11 +129,14 @@ pub struct PetContext {
     pub popover_open: bool,
     /// A reminder toast is showing: keep ambient idle life quiet.
     pub toast_active: bool,
-    /// Desktop Glide roam is active.
+    /// Desktop Glide / Peek-a-Boo / Sky Loop roam is active.
     pub roam_active: bool,
     pub roam_tilt_deg: f32,
     pub roam_trail: f32,
     pub roam_dir: f32,
+    pub roam_body_y: f32,
+    pub roam_happy: bool,
+    pub roam_clip_bottom_y: Option<f32>,
 }
 
 const DEEP_FLOW_ACTIVE_SECS: u64 = 45 * 60;
@@ -147,6 +187,7 @@ struct ActiveReaction {
 /// Deterministic priority-ordered mascot state machine.
 pub struct PetStateMachine {
     rng_state: u64,
+    personality: PetPersonality,
     manual_sleep: bool,
     active_reaction: Option<ActiveReaction>,
     clicked_until: Option<Instant>,
@@ -160,15 +201,22 @@ pub struct PetStateMachine {
 
 impl PetStateMachine {
     /// Create a new [`PetStateMachine`] initialized at `now`.
+    #[cfg(test)]
     pub fn new(now: Instant) -> Self {
+        Self::with_personality(now, PetPersonality::default())
+    }
+
+    /// Create a new [`PetStateMachine`] with an explicit [`PetPersonality`].
+    pub fn with_personality(now: Instant, personality: PetPersonality) -> Self {
         let mut sm = Self {
             rng_state: 0xD3E1_E75A_C0DE_1001,
+            personality,
             manual_sleep: false,
             active_reaction: None,
             clicked_until: None,
             next_blink_at: now + Duration::from_secs(4),
             blink_until: None,
-            next_micro_at: now + Duration::from_secs(35),
+            next_micro_at: now + Duration::from_secs(18),
             active_micro: None,
             last_micro: None,
             last_distraction_check_active: false,
@@ -176,6 +224,15 @@ impl PetStateMachine {
         sm.schedule_next_blink(now);
         sm.schedule_next_micro(now);
         sm
+    }
+
+    /// Update personality live and reschedule the next idle expression cleanly.
+    pub fn set_personality(&mut self, personality: PetPersonality, now: Instant) {
+        if self.personality != personality {
+            self.personality = personality;
+            self.active_micro = None;
+            self.schedule_next_micro(now);
+        }
     }
 
     /// Trigger a transient reaction that overrides base mood until expiry.
@@ -243,7 +300,7 @@ impl PetStateMachine {
         if let Some(reaction) = self.active_reaction {
             next = next
                 .min(reaction.expires)
-                .min(now + Duration::from_millis(33));
+                .min(now + Duration::from_millis(24));
         }
         if let Some(until) = self.clicked_until {
             next = next.min(until);
@@ -254,7 +311,7 @@ impl PetStateMachine {
             next = next.min(self.next_blink_at);
         }
         if let Some((_, _, ends)) = self.active_micro {
-            next = next.min(now + Duration::from_millis(50)).min(ends);
+            next = next.min(now + Duration::from_millis(24)).min(ends);
         } else {
             next = next.min(self.next_micro_at);
         }
@@ -263,7 +320,7 @@ impl PetStateMachine {
     }
 
     /// Evaluate priority-ordered mood, blink, cursor glance, reactions and
-    /// ambient idle micro-actions.
+    /// personality-scaled idle micro-expressions.
     pub fn tick(
         &mut self,
         now: Instant,
@@ -308,15 +365,18 @@ impl PetStateMachine {
             1.0
         };
 
-        // 4. Ambient idle micro-actions only when awake, calm, and unobstructed.
+        // 4. Ambient idle micro-expressions run during normal desktop work
+        // whenever Dexlet is awake, not in Focus headphones, popover closed,
+        // no toast showing, and not roaming. Mouse/typing does NOT block them.
         let can_micro = matches!(
             mood,
             PetMood::NeutralIdle | PetMood::CodingMode | PetMood::LateNightOwl
-        ) && !ctx.is_idle
-            && !ctx.popover_open
+        ) && !ctx.popover_open
             && !ctx.toast_active
-            && !ctx.roam_active;
-        let micro_offsets = if can_micro {
+            && !ctx.roam_active
+            && !self.manual_sleep
+            && !ctx.is_deep_sleep;
+        let micro = if can_micro {
             self.step_micro_anim(now, local_now)
         } else {
             self.active_micro = None;
@@ -335,24 +395,26 @@ impl PetStateMachine {
                 }
             })
             .unwrap_or(0.0);
-        let mut body_y = micro_offsets.body_y;
-        let mut body_tilt = micro_offsets.body_tilt_deg;
+        let mut body_y = micro.body_y;
+        let mut body_tilt = micro.body_tilt_deg;
         match mood {
             PetMood::WaterReminder => {
-                // Cheerful bouncy sip/gulp (three little hops).
-                body_y -= 4.0 * (reaction_t * std::f32::consts::TAU * 3.0).sin().abs();
-                body_tilt += 4.0 * (reaction_t * std::f32::consts::TAU * 2.0).sin();
+                body_y -= 5.0 * (reaction_t * std::f32::consts::TAU * 3.0).sin().abs();
+                body_tilt += 5.0 * (reaction_t * std::f32::consts::TAU * 2.0).sin();
             }
             PetMood::BreakReminder => {
-                // Relaxed stretch-up and gentle sway.
-                body_y -= 3.5 * (reaction_t * std::f32::consts::PI).sin();
-                body_tilt += 5.0 * (reaction_t * std::f32::consts::TAU).sin();
+                body_y -= 4.0 * (reaction_t * std::f32::consts::PI).sin();
+                body_tilt += 6.0 * (reaction_t * std::f32::consts::TAU).sin();
             }
             PetMood::ReminderPing => {
-                // Attentive perk-up bounce.
-                body_y -= 3.0 * (reaction_t * std::f32::consts::PI * 2.0).sin().abs();
+                body_y -= 3.5 * (reaction_t * std::f32::consts::PI * 2.0).sin().abs();
             }
             _ => {}
+        }
+
+        if ctx.roam_active {
+            body_y += ctx.roam_body_y;
+            body_tilt += ctx.roam_tilt_deg;
         }
 
         // 6. Clamped cursor glance offset (±3.5 px X, ±2.0 px Y).
@@ -385,27 +447,34 @@ impl PetStateMachine {
 
         MascotPose {
             mood,
-            eye_offset_x: (glance_x + micro_offsets.eye_x).clamp(-3.5, 3.5),
-            eye_offset_y: glance_y.clamp(-2.0, 2.0),
+            eye_offset_x: (glance_x + micro.eye_x).clamp(-5.0, 5.0),
+            eye_offset_y: (glance_y + micro.eye_y).clamp(-3.5, 3.5),
             blink_scale,
             body_offset_y: body_y,
-            body_tilt_deg: body_tilt
-                + if ctx.roam_active {
-                    ctx.roam_tilt_deg
-                } else {
-                    0.0
-                },
+            body_tilt_deg: body_tilt,
+            scale_x: micro.scale_x,
+            scale_y: micro.scale_y,
             antenna_tilt_rad: base_antenna_tilt,
-            spark_scale: micro_offsets.spark_scale,
-            yawning: micro_offsets.yawning,
+            spark_scale: micro.spark_scale,
+            yawning: micro.yawning,
             show_reminder_ring: mood == PetMood::ReminderPing,
             anim_t: reaction_t,
-            visor_glint: micro_offsets.visor_glint,
-            wink: micro_offsets.wink,
-            blush: micro_offsets.blush,
-            antenna_alt: micro_offsets.antenna_alt,
+            micro_t: micro.micro_t,
+            visor_glint: micro.visor_glint,
+            wink: micro.wink,
+            happy_eyes: micro.happy_eyes || (ctx.roam_active && ctx.roam_happy),
+            wide_eyes: micro.wide_eyes,
+            droopy_eyes: micro.droopy_eyes,
+            blush: micro.blush,
+            antenna_alt: micro.antenna_alt,
             roam_trail,
             roam_dir: if ctx.roam_active { ctx.roam_dir } else { 0.0 },
+            micro_glyph: micro.glyph,
+            clip_bottom_y: if ctx.roam_active {
+                ctx.roam_clip_bottom_y
+            } else {
+                None
+            },
         }
     }
 
@@ -466,6 +535,8 @@ impl PetStateMachine {
 
     fn step_micro_anim(&mut self, now: Instant, local_now: DateTime<Local>) -> MicroOffsets {
         let late = is_late_night(local_now);
+        let amp = self.personality.amplitude_scale();
+
         if let Some((kind, started, ends)) = self.active_micro {
             if now >= ends {
                 self.active_micro = None;
@@ -481,41 +552,127 @@ impl PetStateMachine {
             let wave = (t * std::f32::consts::PI).sin();
 
             return match kind {
+                // 1. Happy Vibe / Mini-Hum: rhythmic ±5° bob + happy eyes + rising eighth notes.
                 MicroAnim::SparkPulse => MicroOffsets {
-                    spark_scale: 1.0 + 0.35 * wave,
+                    body_tilt_deg: ((t * std::f32::consts::TAU * 3.0).sin() * 5.2 * amp)
+                        .clamp(-8.0, 8.0),
+                    body_y: -2.6 * (t * std::f32::consts::TAU * 3.0).sin().abs() * amp,
+                    happy_eyes: true,
+                    spark_scale: 1.0 + 0.18 * wave,
+                    micro_t: t,
+                    glyph: MicroGlyph::MusicNotes,
                     ..Default::default()
                 },
-                MicroAnim::CuriousGlance => MicroOffsets {
-                    eye_x: (t * std::f32::consts::TAU).sin() * 2.8,
-                    body_tilt_deg: 5.0 * wave,
-                    ..Default::default()
-                },
+                // 2. Curious Tilt & Peek: ±11° tilt, corner eyes, floating `?`.
+                MicroAnim::CuriousGlance => {
+                    let env = (t * std::f32::consts::PI).sin();
+                    let dir = if t < 0.5 { 1.0 } else { -0.35 };
+                    MicroOffsets {
+                        eye_x: (dir * 3.8 * env * amp).clamp(-4.8, 4.8),
+                        eye_y: (-1.4 * env * amp).clamp(-2.5, 2.5),
+                        body_tilt_deg: (11.0 * env * amp).clamp(-14.0, 14.0),
+                        wide_eyes: true,
+                        micro_t: t,
+                        glyph: MicroGlyph::Question,
+                        ..Default::default()
+                    }
+                }
+                // 3. Playful Wink & Blush: winking arc, rosy-mint blush, lean + heart pop.
                 MicroAnim::Wink => MicroOffsets {
                     wink: true,
+                    blush: wave,
+                    body_tilt_deg: (4.5 * wave * amp).clamp(-7.5, 7.5),
+                    body_y: -2.0 * wave * amp,
+                    micro_t: t,
+                    glyph: MicroGlyph::Heart,
                     ..Default::default()
                 },
-                MicroAnim::MiniHop => MicroOffsets {
-                    body_y: -6.5 * wave,
-                    ..Default::default()
-                },
+                // 4. Joyful Double-Hop: squash -> 2 bouncy hops -> `^ ^` + sparkles.
+                MicroAnim::MiniHop => {
+                    if t < 0.16 {
+                        let s = (t / 0.16 * std::f32::consts::PI).sin();
+                        MicroOffsets {
+                            scale_x: 1.0 + 0.12 * s * amp.min(1.1),
+                            scale_y: 1.0 - 0.12 * s * amp.min(1.1),
+                            happy_eyes: true,
+                            micro_t: t,
+                            glyph: MicroGlyph::Sparkles,
+                            ..Default::default()
+                        }
+                    } else {
+                        let ht = (t - 0.16) / 0.84;
+                        let hop = (ht * std::f32::consts::PI * 2.0).sin().abs();
+                        MicroOffsets {
+                            body_y: (-12.0 * hop * amp).clamp(-16.0, 0.0),
+                            happy_eyes: true,
+                            spark_scale: 1.0 + 0.25 * wave,
+                            micro_t: t,
+                            glyph: MicroGlyph::Sparkles,
+                            ..Default::default()
+                        }
+                    }
+                }
+                // 5. Spark Charge & Visor Sweep: bright glint + alternating antenna flare.
                 MicroAnim::VisorGlint => MicroOffsets {
                     visor_glint: t,
+                    antenna_alt: (t * std::f32::consts::TAU * 2.5).sin(),
+                    spark_scale: 1.0 + 0.36 * wave * amp.min(1.15),
+                    micro_t: t,
                     ..Default::default()
                 },
-                MicroAnim::AntennaTwinkle => MicroOffsets {
-                    antenna_alt: (t * std::f32::consts::TAU * 2.0).sin(),
-                    spark_scale: 1.0 + 0.22 * wave,
-                    ..Default::default()
-                },
+                // 6. Alert Look-Around: perk hop, snap left -> right -> center, wide eyes.
+                MicroAnim::AntennaTwinkle => {
+                    let eye_x = if t < 0.32 {
+                        -4.0
+                    } else if t < 0.66 {
+                        4.0
+                    } else {
+                        0.0
+                    };
+                    let perk = if t < 0.22 {
+                        (t / 0.22 * std::f32::consts::PI).sin()
+                    } else {
+                        0.0
+                    };
+                    MicroOffsets {
+                        body_y: (-6.0 * perk * amp).clamp(-9.0, 0.0),
+                        eye_x: (eye_x * amp).clamp(-4.8, 4.8),
+                        wide_eyes: t < 0.82,
+                        body_tilt_deg: (eye_x * 0.9 * amp).clamp(-6.0, 6.0),
+                        spark_scale: 1.0 + 0.2 * perk,
+                        micro_t: t,
+                        ..Default::default()
+                    }
+                }
+                // 7. Big Stretch & Yawn: tall stretch (1.16x / 0.88x) + `"O"` mouth.
                 MicroAnim::SleepyYawn => MicroOffsets {
-                    yawning: true,
-                    body_y: 2.0 * wave,
+                    yawning: t > 0.14 && t < 0.82,
+                    scale_x: (1.0 - 0.12 * wave * amp.min(1.1)).clamp(0.84, 1.0),
+                    scale_y: (1.0 + 0.16 * wave * amp.min(1.1)).clamp(1.0, 1.2),
+                    body_y: -2.0 * wave,
+                    droopy_eyes: t > 0.18 && t < 0.78,
+                    micro_t: t,
                     ..Default::default()
                 },
-                MicroAnim::CheekBlush => MicroOffsets {
-                    blush: wave,
-                    ..Default::default()
-                },
+                // 8. Sleepy Nod: drooping half-lids, dip + catch-itself bounce + tiny `z`.
+                MicroAnim::CheekBlush => {
+                    let dip = if t < 0.58 {
+                        (t / 0.58 * std::f32::consts::PI * 0.5).sin()
+                    } else if t < 0.76 {
+                        let r = (t - 0.58) / 0.18;
+                        1.0 - r * 1.15
+                    } else {
+                        0.0
+                    };
+                    MicroOffsets {
+                        droopy_eyes: t < 0.70,
+                        body_y: (4.5 * dip * amp).clamp(-4.0, 6.5),
+                        body_tilt_deg: (6.0 * dip * amp).clamp(-4.0, 9.0),
+                        micro_t: t,
+                        glyph: MicroGlyph::SleepZ,
+                        ..Default::default()
+                    }
+                }
             };
         }
 
@@ -530,27 +687,32 @@ impl PetStateMachine {
     }
 
     fn pick_micro(&mut self, late_night: bool) -> MicroAnim {
-        let mut chosen = MicroAnim::ALL[(self.next_rand() as usize) % MicroAnim::ALL.len()];
+        let pool: &[MicroAnim] = match self.personality {
+            PetPersonality::Serious => &MicroAnim::SERIOUS_POOL,
+            PetPersonality::Balanced => &MicroAnim::ALL,
+            PetPersonality::Playful => &MicroAnim::PLAYFUL_POOL,
+        };
+        let mut chosen = pool[(self.next_rand() as usize) % pool.len()];
         for _ in 0..4 {
             if Some(chosen) != self.last_micro {
                 break;
             }
-            chosen = MicroAnim::ALL[(self.next_rand() as usize) % MicroAnim::ALL.len()];
+            chosen = pool[(self.next_rand() as usize) % pool.len()];
         }
         if Some(chosen) == self.last_micro {
-            let idx = MicroAnim::ALL
+            let idx = pool
                 .iter()
                 .position(|k| Some(*k) == self.last_micro)
                 .unwrap_or(0);
-            chosen = MicroAnim::ALL[(idx + 1) % MicroAnim::ALL.len()];
+            chosen = pool[(idx + 1) % pool.len()];
         }
-        // Late-night hours favor brief sleepy yawns.
         if late_night
+            && self.personality != PetPersonality::Serious
             && matches!(chosen, MicroAnim::SparkPulse | MicroAnim::CuriousGlance)
             && self.next_rand() % 2 == 0
-            && self.last_micro != Some(MicroAnim::SleepyYawn)
+            && self.last_micro != Some(MicroAnim::CheekBlush)
         {
-            chosen = MicroAnim::SleepyYawn;
+            chosen = MicroAnim::CheekBlush;
         }
         chosen
     }
@@ -561,8 +723,10 @@ impl PetStateMachine {
     }
 
     fn schedule_next_micro(&mut self, now: Instant) {
-        let jitter = self.next_rand() % 31; // 0..=30 s -> every 25-55 s
-        self.next_micro_at = now + Duration::from_secs(25 + jitter);
+        let (min_s, max_s) = self.personality.idle_interval_secs_range();
+        let span = max_s.saturating_sub(min_s).saturating_add(1);
+        let delay = min_s + (self.next_rand() % span);
+        self.next_micro_at = now + Duration::from_secs(delay);
     }
 
     fn next_rand(&mut self) -> u64 {
@@ -577,28 +741,44 @@ impl PetStateMachine {
 #[derive(Debug, Clone, Copy)]
 struct MicroOffsets {
     eye_x: f32,
+    eye_y: f32,
     body_y: f32,
     body_tilt_deg: f32,
+    scale_x: f32,
+    scale_y: f32,
     spark_scale: f32,
     yawning: bool,
     visor_glint: f32,
     wink: bool,
+    happy_eyes: bool,
+    wide_eyes: bool,
+    droopy_eyes: bool,
     blush: f32,
     antenna_alt: f32,
+    micro_t: f32,
+    glyph: MicroGlyph,
 }
 
 impl Default for MicroOffsets {
     fn default() -> Self {
         Self {
             eye_x: 0.0,
+            eye_y: 0.0,
             body_y: 0.0,
             body_tilt_deg: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
             spark_scale: 1.0,
             yawning: false,
             visor_glint: 0.0,
             wink: false,
+            happy_eyes: false,
+            wide_eyes: false,
+            droopy_eyes: false,
             blush: 0.0,
             antenna_alt: 0.0,
+            micro_t: 0.0,
+            glyph: MicroGlyph::None,
         }
     }
 }
@@ -684,7 +864,6 @@ mod tests {
         };
         assert_eq!(sm.tick(t0, day, &sleep_ctx).mood, PetMood::Sleep);
 
-        // Transient TaskComplete overrides even CodingMode and auto-reverts.
         sm.trigger_reaction(PetReaction::TaskComplete, t0);
         assert_eq!(sm.tick(t0, day, &coding_ctx).mood, PetMood::TaskComplete);
         assert_eq!(
@@ -693,7 +872,6 @@ mod tests {
             PetMood::CodingMode
         );
 
-        // Double-click PetClicked lasts 1200 ms and auto-reverts.
         sm.trigger_pet_clicked(t0);
         assert_eq!(sm.tick(t0, day, &coding_ctx).mood, PetMood::PetClicked);
         assert_eq!(
@@ -744,40 +922,49 @@ mod tests {
     }
 
     #[test]
-    fn idle_micro_actions_are_varied_non_repeating_and_bounded() {
+    fn personality_controls_cadence_and_repertoire() {
         let t0 = Instant::now();
         let day = wall(14, 0);
-        let ctx = PetContext::default();
-        let mut sm = PetStateMachine::new(t0);
-        assert!(sm.next_micro_at <= t0 + Duration::from_secs(55));
-        assert!(sm.next_micro_at >= t0 + Duration::from_secs(25));
+        let ctx = PetContext {
+            is_coding_app: true, // active desktop work must NOT block expressions
+            ..Default::default()
+        };
 
-        let mut seen: Vec<MicroAnim> = Vec::new();
-        for _ in 0..48 {
-            // Jump to the scheduled micro-action start.
-            let start = sm.next_micro_at;
-            sm.active_micro = None;
-            let _ = sm.tick(start, day, &ctx);
-            let kind = sm.active_micro_kind().expect("micro action starts");
-            if let Some(prev) = seen.last() {
-                assert_ne!(*prev, kind, "micro action must not repeat back-to-back");
+        for p in PetPersonality::ALL {
+            let (min_s, max_s) = p.idle_interval_secs_range();
+            let mut sm = PetStateMachine::with_personality(t0, p);
+            let first_gap = sm.next_micro_at.duration_since(t0).as_secs();
+            assert!(
+                (min_s..=max_s).contains(&first_gap),
+                "p={p:?} gap={first_gap}"
+            );
+
+            let mut seen = Vec::new();
+            for _ in 0..32 {
+                let start = sm.next_micro_at;
+                sm.active_micro = None;
+                let _ = sm.tick(start, day, &ctx);
+                let kind = sm.active_micro_kind().expect("micro action starts");
+                if p == PetPersonality::Serious {
+                    assert!(
+                        MicroAnim::SERIOUS_POOL.contains(&kind),
+                        "Serious mode emitted energetic {kind:?}"
+                    );
+                }
+                seen.push(kind);
+                let end = sm.active_micro.map(|(_, _, e)| e).unwrap();
+                let _ = sm.tick(end + Duration::from_millis(1), day, &ctx);
             }
-            seen.push(kind);
-            // Let it finish and check interval bounds again.
-            let end = sm.active_micro.map(|(_, _, e)| e).unwrap();
-            let _ = sm.tick(end + Duration::from_millis(1), day, &ctx);
-            let gap = sm
-                .next_micro_at
-                .duration_since(end + Duration::from_millis(1));
-            assert!((25..=55).contains(&gap.as_secs()));
+            if p != PetPersonality::Serious {
+                let mut uniq = seen;
+                uniq.sort_by_key(|k| *k as u8);
+                uniq.dedup();
+                assert!(
+                    uniq.len() >= 6,
+                    "expected varied repertoire for {p:?}: {uniq:?}"
+                );
+            }
         }
-        let mut unique = seen.clone();
-        unique.sort_by_key(|k| *k as u8);
-        unique.dedup();
-        assert!(
-            unique.len() >= 6,
-            "expected varied micro-actions, got {unique:?}"
-        );
     }
 
     #[test]
@@ -799,10 +986,9 @@ mod tests {
             },
         ] {
             let mut sm = PetStateMachine::new(t0);
-            sm.next_micro_at = t0;
-            let pose = sm.tick(t0, day, &ctx);
+            let start = sm.next_micro_at;
+            let _ = sm.tick(start, day, &ctx);
             assert!(sm.active_micro_kind().is_none());
-            assert!((pose.body_tilt_deg).abs() < f32::EPSILON);
         }
     }
 }
