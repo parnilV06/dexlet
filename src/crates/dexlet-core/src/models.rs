@@ -140,6 +140,18 @@ impl DashboardTab {
     }
 }
 
+/// Focus timer commands sent from `dexlet-ui` to the resident overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PomodoroCommand {
+    Start,
+    Pause,
+    Resume,
+    Skip,
+    Reset,
+    Toggle,
+}
+
 /// Transient mascot reactions triggered from `dexlet-ui` or background schedulers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

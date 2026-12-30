@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
-use crate::models::{DashboardTab, PetReaction};
+use crate::models::{DashboardTab, PetReaction, PomodoroCommand};
 use crate::pomodoro::PomodoroPhase;
 
 /// Maximum allowed NDJSON frame size in bytes (16 KB per `docs/TRD.md`).
@@ -38,12 +38,15 @@ pub enum IpcMessage {
     FocusTab { tab: DashboardTab },
     /// Trigger a transient mascot reaction on the overlay.
     TriggerReaction { reaction: PetReaction },
-    /// Synchronize Pomodoro state between overlay and dashboard.
+    /// Synchronize Pomodoro state from the overlay (owner) to the popover.
     PomodoroSync {
         phase: PomodoroPhase,
         remaining_secs: u64,
         is_running: bool,
+        completed_blocks: u32,
     },
+    /// Ask the resident overlay to control the Focus timer.
+    PomodoroCommand { command: PomodoroCommand },
     /// Wake the mascot from `Sleep` mode.
     WakePet,
     /// Open (or re-anchor) the pet-attached glass popover on `tab`.
@@ -466,6 +469,10 @@ mod tests {
                 phase: PomodoroPhase::Focus,
                 remaining_secs: 1499,
                 is_running: true,
+                completed_blocks: 1,
+            },
+            IpcMessage::PomodoroCommand {
+                command: PomodoroCommand::Toggle,
             },
             IpcMessage::WakePet,
             IpcMessage::OpenPopover {

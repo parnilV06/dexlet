@@ -3,8 +3,9 @@
 use cpui::{IconName, Ui};
 use dexlet_core::{PomodoroPhase, PomodoroSessionRecord};
 
-use crate::theme::TRACK;
-use crate::theme::{filter_recent_sessions, format_duration_hm, format_mm_ss, phase_label, MINT};
+use crate::theme::{
+    filter_recent_sessions, format_duration_hm, format_mm_ss, phase_label, MINT, SLATE_TEXT, TRACK,
+};
 use crate::views::{dot, ring_gauge, row_style, section_label, CONTENT_HEIGHT};
 
 /// User actions emitted from the Focus Timer view.
@@ -136,7 +137,7 @@ pub fn show_focus(ui: &mut Ui<'_>, data: &FocusData) -> Option<FocusAction> {
                                     ui.icon(icon).size(15).text_color(if is_focus {
                                         MINT
                                     } else {
-                                        TRACK
+                                        SLATE_TEXT
                                     });
                                     ui.text(phase_label(&rec.phase)).font_medium();
                                     ui.spacer();

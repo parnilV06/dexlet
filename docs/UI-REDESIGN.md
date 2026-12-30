@@ -16,12 +16,12 @@ features or code.
 | Smooth idea | How Dexlet applies it |
 | :--- | :--- |
 | **Nothing runs when nothing happens.** Sleep between events. | The overlay still waits in `ControlFlow::WaitUntil`; the popover wakes only while a timer runs, a note debounce is pending, or a spring is moving. |
-| **One shape that grows.** The pill becomes the panel; parts are tied to one property set so they cannot drift apart. | Clicking Dexlet opens one borderless glass island anchored to the pet, with the same rounded silhouette across every tab. |
-| **Glass = backdrop + tint + rim + shadow.** One hairline rim, one soft shadow, no nested boxes. | The panel is a single rounded translucent dark slate card with one `1 px` ice-mint rim and one soft outer shadow. Rows are flat tonal fills. |
+| **One shape that grows.** The pill becomes the panel; parts share one silhouette. | Clicking Dexlet opens one borderless glass island anchored to the pet, with the same rounded silhouette across every tab. |
+| **Glass = tint + rim + shadow.** One hairline rim, one soft shadow, no nested boxes. | The panel is a single rounded translucent dark slate card with one `1 px` ice-mint rim and one soft outer shadow. Rows are flat tonal fills. |
 | **Restrained colour.** Accent is for what matters. | Aurora Mint is reserved for progress arcs, the single primary action, active checks, and the mascot. Text is ice-mint or calm slate. |
 | **Calm style and reduced motion.** Movement can be turned down. | Settings exposes `Motion: Spring / Calm`. Calm settles every spring immediately. |
 | **Pure core, tests without Windows.** Decisions live outside the OS layer. | `spring.rs`, popover placement, usage cleanup, and coding detection are pure functions with unit tests. |
-| **Crisp font shaping instead of painted stroke glyphs.** | All popover text (including onboarding) is shaped by `cpui`'s native text stack. The overlay's stroke glyphs are gone. |
+| **Crisp font shaping instead of painted stroke glyphs.** | All popover text (including onboarding) is shaped by `cpui`'s native text stack. The overlay's stroke-glyph UI is gone; only the mini-pill uses tiny seven-segment digits. |
 
 We explicitly did **not** copy Smooth's taskbar replacement, shell hooks, key
 hooks, Claude/Codex integrations, up to 40 languages, or its compositor
@@ -35,26 +35,29 @@ architecture. Dexlet stays a small, zero-network companion.
 the pet, plus a pure Rust spring module.**
 
 * `dexlet-overlay` stays `winit` + `softbuffer` + `tiny-skia` for the
-  transparent mascot and its alpha hit-mask. The `WS_EX_TRANSPARENT` fix and
-  global cursor polling are unchanged.
+  transparent mascot, its alpha hit-mask, and the live mini-pill. The
+  `WS_EX_TRANSPARENT` fix and global cursor polling are unchanged.
 * `dexlet-ui` remains on `cpui 0.4` + `cpui-icons 0.4`, but is no longer a
   titled dashboard window. It opens as a `decorations(false)`,
   `transparent(true)`, `always_on_top(true)`, `skip_taskbar(true)`,
-  `resizable(false)` popover. `cpui` renders per-pixel alpha on Windows, so the
-  rounded card's transparent corners and shadow margin click straight through
-  to the desktop.
-* Real DWM blur/acrylic behind an `UpdateLayeredWindow` surface conflicts with
-  per-pixel layered composition without a DirectComposition rewrite. We chose
-  honest translucent glass (≈86–90 % opaque midnight slate plus a soft top
-  sheen) over a fragile compositor experiment. The architecture keeps the door
-  open to add DirectComposition later without touching `dexlet-core`.
+  `resizable(false)` popover. `cpui` keeps per-pixel alpha on Windows, so the
+  rounded card's transparent corners and shadow margin show what is behind
+  them. The narrow `12 px` shadow margin still belongs to the popover window;
+  an unpinned click there dismisses the popover like any other outside click.
+* Real DWM blur/acrylic behind a layered surface conflicts with per-pixel
+  layered composition without a DirectComposition rewrite. We chose honest
+  translucent glass (90 % opaque midnight slate plus a soft top sheen) over a
+  fragile compositor experiment. The architecture keeps the door open to add
+  DirectComposition later without touching `dexlet-core`.
 * Why not Path A (Direct2D + DirectComposition): it would add a DirectX
   dependency, contradict the project's zero-DirectX guardrail, and lose
   `cpui`'s text editing (selection, clipboard, caret, IME) that Notes needs.
 
 Trade-offs: no live wallpaper blur behind the panel; the glass still tints
-with the wallpaper through its own alpha. Binary size stays small and there is
-still zero WebView, zero Electron, and zero GPU toolkit.
+with the wallpaper through its own alpha. The popover paints in thick opaque
+surfaces with no acrylic backdrop, and the prompt cards use no nested borders.
+Binary size stays small and there is still zero WebView, zero Electron, and
+zero GPU toolkit.
 
 ---
 
@@ -73,21 +76,28 @@ still zero WebView, zero Electron, and zero GPU toolkit.
     **below** with the same gap; else clamp inside `W`.
   * The overlay sends the resulting top-left offset from `W`'s origin, plus
     `W`'s logical size, via `IpcMessage::OpenPopover`.
+* **Focus timer ownership:** the resident `dexlet-overlay` owns the
+  `PomodoroEngine`. `dexlet-ui` sends `PomodoroCommand` (start / pause /
+  resume / skip / reset) and mirrors the state the overlay pushes back as
+  `PomodoroSync`. Closing the popover therefore never stops a running timer.
 * **Pet reactivity:** the pet stays visible while the popover is open. Task
-  checks and focus changes still send `IpcMessage::TriggerReaction` /
-  `PomodoroSync` to the overlay, which updates its mood, headphones prop, and
-  the compact live status mini-pill beside the mascot.
-* **Mini-pill:** while a Pomodoro is running, the overlay draws a small
-  translucent capsule near the pet with a mint progress ring and tabular
-  `MM:SS`. Clicking the pet opens the popover on Focus.
+  checks send `IpcMessage::TriggerReaction`, and completed focus blocks
+  trigger `TaskComplete` directly in the overlay; the overlay updates its
+  mood, headphones prop, and mini-pill.
+* **Mini-pill:** while a Pomodoro is running and the popover is closed, the
+  overlay draws a small translucent capsule above the pet with a mint progress
+  ring and seven-segment `MM:SS`. Clicking the pet (or the pill) opens the
+  popover on Focus.
 * **Dismissal:** `Esc`, clicking the close button, clicking the pet again, or
   clicking outside (the popover loses focus) collapses the panel. A pin button
-  keeps it open when focus is lost. Unpinned dismissals animate opacity to 0
+  keeps it open when focus is lost. Unpinned dismissals animate the panel out
   before the process exits, so memory returns to `0 MB`.
 * **Navigation:** one compact segmented pill bar (`Focus`, `Tasks`, `Notes`,
-  `Remind`, `Stats`) plus a small gear icon for Settings. The active pill
-  slides with a spring. Panels keep a stable height so switching does not
-  jump; content fades and slides in.
+  `Remind`, `Stats`); the Settings gear sits in the header next to Pin and
+  Close, and shows an outlined active state when Settings is open. The active
+  pill slides with a spring. Panels keep a stable height so switching does not
+  jump; content swaps in place. Onboarding is a separate centered glass card
+  inside the same popover.
 
 ---
 
@@ -95,21 +105,24 @@ still zero WebView, zero Electron, and zero GPU toolkit.
 
 | Token | Value | Use |
 | :--- | :--- | :--- |
-| `GLASS_BASE` | `#08131E` at 88 % alpha | Panel fill |
-| `GLASS_ROW` | `#FFFFFF` at 4 % / hover 7 % / active 10 % | Rows, hover, pressed |
-| `RIM` | `#CBEFEB` at 10 % | Single hairline border |
+| `GLASS` | `#08131E` at 90 % alpha | Panel fill |
+| `GLASS_SOFT` | `#0E2130` at 55 % alpha | Top sheen band |
+| `ROW_TINT` | `#FFFFFF` at 4.5 % alpha | Flat row fills |
+| `RIM` | `#CBEFEB` at 10 % alpha | Single hairline border |
 | `AURORA_MINT` | `#2AEAB9` | Progress arcs, primary CTA, checks, pet |
-| `ICE_MINT_MIST` | `#E6F4F1` / `#CBEFEB` | Primary text |
+| `MIST` | `#E6F4F1` | Primary text |
 | `SLATE_TEXT` | `#8EA3B0` | Secondary text and labels |
 | `MUTED_SLATE` | `#5F7483` | Disabled text, inactive tracks |
-| `SWITCH_OFF` | `#2A3E4E` track, `#B7CBD4` thumb | Off switches (neutral, never green) |
+| `TRACK` | `#FFFFFF` at 8 % alpha | Progress arcs, bars, dot tracks |
+| `SWITCH_OFF` | `#C3D5DC` thumb (cpui default neutral) | Off switches (neutral, never green) |
 | `DANGER` | `#EF6464` | Destructive hover only |
 
-Typography: system UI font via `cpui`; sizes `12 / 13 / 14 / 17 / 22 / 34`;
-tabular numerals for every timer, duration, and percentage.
+Typography: system UI font via `cpui`; theme sizes `11.5 / 13.5 / 15 / 18`
+(heading `16` for the pet name, `30` bold for the Focus ring and the Stats
+share); tabular numerals for every timer, duration, and percentage.
 
-Spacing: `4 / 6 / 8 / 12 / 16 / 20 / 24`. Shell padding `16`, row padding
-`12 × 9`, gap `8`.
+Spacing: `4 / 6 / 8 / 10 / 12 / 14 / 20`; shell padding `14`, row padding
+`10 × 8`, main gap `10`, content height `398`.
 
 ---
 
@@ -118,15 +131,15 @@ Spacing: `4 / 6 / 8 / 12 / 16 / 20 / 24`. Shell padding `16`, row padding
 `dexlet-ui/src/spring.rs` implements a damped spring with exact semi-implicit
 integration (`dt` clamped to `1/120 s` steps):
 
-* Panel / pill slide: stiffness `420`, damping `34` (critically damped feel,
-  no visible overshoot).
-* Active tab indicator: stiffness `520`, damping `30`.
-* Pet happy bounce and task check pop use stiffness `340`, damping `18` for a
-  short, faint overshoot.
-* Calm mode (`Motion: Calm` in Settings, or Windows "show animations" off):
-  target is applied immediately, springs never wake the timer thread.
-* Presentation: only values that changed request a repaint; when every spring
-  is settled and no timer is due, the popover wakes only on input or IPC.
+* Panel entrance/exit: stiffness `420`, damping `34`, stepped every `16 ms`
+  by the fast timer thread while moving; opacity and a small scale/rise use
+  the same progress. Exit is capped at `220 ms` before the process quits.
+* Tab indicator and switches: `cpui`'s built-in spring motion.
+* Calm mode (`Motion: Calm` in Settings): targets apply immediately and the
+  fast `16 ms` wake mode is never requested.
+* Presentation: only values that changed request a repaint; when the entrance
+  spring has settled and no timer or note debounce is due, the popover wakes
+  on input or IPC only.
 
 ---
 
@@ -134,4 +147,4 @@ integration (`dt` clamped to `1/120 s` steps):
 
 Product copy only. No mechanism words ("Autosaves 500 ms", "local-first",
 "IME", "evaluated every 5s"). Examples: "Saved", "12 words", "Recent",
-"Name your Dexlet", "Start Focus", "Quiet and out of the way".
+"Name your Dexlet", "Start Focus", "Ready when you are", "Today · 15:00".

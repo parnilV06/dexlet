@@ -1,6 +1,6 @@
 //! Reminders view: compact quick-add, offset & repeat chips, clean list rows.
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, TimeZone};
 use cpui::{IconName, Ui};
 use dexlet_core::Reminder;
 
@@ -28,15 +28,38 @@ pub fn preset_minutes_for_index(idx: u8) -> i64 {
         .unwrap_or(PRESET_MINUTES[0])
 }
 
-/// Format an RFC-3339 timestamp as local `YYYY-MM-DD HH:MM`.
+/// Parse a stored trigger (RFC-3339, or legacy local `YYYY-MM-DDTHH:MM`).
+pub fn parse_trigger_local(trigger_at: &str) -> Option<DateTime<Local>> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trigger_at) {
+        return Some(dt.with_timezone(&Local));
+    }
+    let naive = NaiveDateTime::parse_from_str(trigger_at, "%Y-%m-%dT%H:%M").ok()?;
+    Local.from_local_datetime(&naive).single()
+}
+
+/// Human-friendly local trigger label relative to `now`:
+/// `Today · 15:00`, `Tomorrow · 09:30`, `Dec 30 · 15:00`, or `Dec 30, 2027 · 15:00`.
+pub fn format_trigger_relative(trigger_at: &str, now: DateTime<Local>) -> String {
+    let Some(dt) = parse_trigger_local(trigger_at) else {
+        return trigger_at.to_owned();
+    };
+    let time = dt.format("%H:%M");
+    let day = dt.date_naive();
+    let today = now.date_naive();
+    if day == today {
+        format!("Today · {time}")
+    } else if Some(day) == today.checked_add_days(Days::new(1)) {
+        format!("Tomorrow · {time}")
+    } else if day.year() == today.year() {
+        format!("{} · {time}", dt.format("%b %-d"))
+    } else {
+        format!("{} · {time}", dt.format("%b %-d, %Y"))
+    }
+}
+
+/// Format a timestamp in the user's local timezone.
 pub fn format_trigger_local(trigger_at: &str) -> String {
-    DateTime::parse_from_rfc3339(trigger_at)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|_| trigger_at.to_owned())
+    format_trigger_relative(trigger_at, Local::now())
 }
 
 /// Actions emitted from the Reminders view.
@@ -180,6 +203,31 @@ pub fn show_reminders(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trigger_labels_are_human_readable() {
+        let now = match Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).single() {
+            Some(n) => n,
+            None => return,
+        };
+        assert_eq!(
+            format_trigger_relative("2026-12-30T15:00", now),
+            "Today · 15:00"
+        );
+        assert_eq!(
+            format_trigger_relative("2026-12-31T09:30", now),
+            "Tomorrow · 09:30"
+        );
+        assert_eq!(
+            format_trigger_relative("2027-01-04T08:05", now),
+            "Jan 4, 2027 · 08:05"
+        );
+        assert_eq!(
+            format_trigger_relative("2026-12-20T21:15", now),
+            "Dec 20 · 21:15"
+        );
+        assert_eq!(format_trigger_relative("not a date", now), "not a date");
+    }
 
     #[test]
     fn preset_offsets_and_repeat_rules_match_scheduler() {

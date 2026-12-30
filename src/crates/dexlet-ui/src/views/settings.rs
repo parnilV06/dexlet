@@ -5,8 +5,8 @@ use dexlet_core::db::MAX_PET_NAME_LEN;
 use dexlet_core::AppSettings;
 
 use crate::spring::MotionStyle;
-use crate::theme::SLATE_TEXT;
-use crate::views::{section_label, CONTENT_HEIGHT};
+use crate::theme::{MINT, SLATE_TEXT};
+use crate::views::CONTENT_HEIGHT;
 
 /// Pomodoro duration presets `(focus_mins, short_break_mins, long_break_mins)`.
 pub const POMODORO_PRESETS: [(u64, u64, u64, &str); 3] = [
@@ -43,44 +43,36 @@ pub fn show_settings(
     ui.scroll()
         .w_fill()
         .h(CONTENT_HEIGHT)
-        .gap(12)
+        .gap(8)
         .pr(4)
         .children(|ui| {
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .children(|ui| {
-                    section_label(ui, "Companion");
-                    if saved_flash {
-                        ui.row().gap(4).items_center().children(|ui| {
-                            ui.icon(IconName::Check)
-                                .size(12)
-                                .text_color(crate::theme::MINT);
-                            ui.text("Saved").text_sm().text_color(crate::theme::MINT);
-                        });
-                    }
-                });
-
-            // Pet name.
+            // Pet name, with the save button doubling as the "Saved" confirmation.
             ui.row().w_fill().gap(6).items_center().children(|ui| {
                 if ui
                     .text_input(pet_name_input)
                     .placeholder("Dex")
                     .max_length(MAX_PET_NAME_LEN)
+                    .aria_label("Pet name")
                     .w_fill()
                     .submitted()
                 {
                     action = Some(SettingsAction::SavePetName);
                 }
-                if ui
-                    .button("Save name")
+                let saved_button = ui
+                    .button(if saved_flash {
+                        "Name saved"
+                    } else {
+                        "Save name"
+                    })
                     .primary()
                     .icon_only()
-                    .icon(IconName::Save)
-                    .tooltip("Save name")
-                    .clicked()
-                {
+                    .icon(if saved_flash {
+                        IconName::Check
+                    } else {
+                        IconName::Save
+                    })
+                    .tooltip(if saved_flash { "Saved" } else { "Save name" });
+                if saved_button.clicked() {
                     action = Some(SettingsAction::SavePetName);
                 }
             });
@@ -90,7 +82,7 @@ pub fn show_settings(
             switch_row(
                 ui,
                 "Hide in fullscreen",
-                "Step aside for games and videos",
+                Some("Step aside for games and videos"),
                 |ui| {
                     if ui
                         .switch(&mut hide_fs, "")
@@ -104,7 +96,7 @@ pub fn show_settings(
 
             // Idle threshold.
             let mut idle_secs = settings.idle_threshold_secs;
-            ui.column().w_fill().gap(4).children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
                 ui.text("Go quiet after").font_medium();
                 let changed = ui
                     .segmented(&mut idle_secs)
@@ -128,7 +120,7 @@ pub fn show_settings(
                 .iter()
                 .position(|(f, _, _, _)| *f == current_focus_mins)
                 .unwrap_or(0) as u8;
-            ui.column().w_fill().gap(4).children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
                 ui.text("Focus rhythm").font_medium();
                 let changed = ui
                     .segmented(&mut preset_idx)
@@ -147,7 +139,7 @@ pub fn show_settings(
 
             // Break nudge.
             let mut nudge = break_nudge_mins;
-            ui.column().w_fill().gap(4).children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
                 ui.text("Stretch break").font_medium();
                 let changed = ui
                     .segmented(&mut nudge)
@@ -167,7 +159,7 @@ pub fn show_settings(
 
             // Motion style.
             let mut motion = motion_style;
-            ui.column().w_fill().gap(4).children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
                 ui.text("Motion").font_medium();
                 let changed = ui
                     .segmented(&mut motion)
@@ -185,7 +177,7 @@ pub fn show_settings(
 
             // Autostart.
             let mut auto = autostart_enabled;
-            switch_row(ui, "Start with Windows", "Open quietly at sign-in", |ui| {
+            switch_row(ui, "Start with Windows", None, |ui| {
                 if ui
                     .switch(&mut auto, "")
                     .aria_label("Start with Windows")
@@ -194,12 +186,24 @@ pub fn show_settings(
                     action = Some(SettingsAction::ToggleAutostart(auto));
                 }
             });
+
+            if saved_flash {
+                ui.row().w_fill().gap(4).items_center().children(|ui| {
+                    ui.icon(IconName::Check).size(12).text_color(MINT);
+                    ui.text("Saved").text_sm().text_color(MINT);
+                });
+            }
         });
 
     action
 }
 
-fn switch_row(ui: &mut Ui<'_>, title: &str, subtitle: &str, switch: impl FnOnce(&mut Ui<'_>)) {
+fn switch_row(
+    ui: &mut Ui<'_>,
+    title: &str,
+    subtitle: Option<&str>,
+    switch: impl FnOnce(&mut Ui<'_>),
+) {
     ui.row()
         .w_fill()
         .items_center()
@@ -208,7 +212,9 @@ fn switch_row(ui: &mut Ui<'_>, title: &str, subtitle: &str, switch: impl FnOnce(
         .children(|ui| {
             ui.column().w_fill().gap(1).children(|ui| {
                 ui.text(title).font_medium();
-                ui.text(subtitle).text_sm().text_color(SLATE_TEXT);
+                if let Some(sub) = subtitle {
+                    ui.text(sub).text_sm().text_color(SLATE_TEXT);
+                }
             });
             switch(ui);
         });

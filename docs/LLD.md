@@ -1,10 +1,10 @@
 # Low-Level Design (LLD) — Dexlet (V1)
 
-* **Document Version:** 1.1.0
+* **Document Version:** 1.2.0
 * **Status:** Source of Truth (Locked for V1)
 * **Product Name:** Dexlet
 * **Workspace Root:** `src/`
-* **Related Docs:** `docs/AGENTS.md`, `docs/PRD.md`, `docs/TRD.md`, `docs/HLD.md`, `docs/SPECS.md`, `docs/dexlet_v1_implementation_plan.md`
+* **Related Docs:** `docs/AGENTS.md`, `docs/PRD.md`, `docs/TRD.md`, `docs/HLD.md`, `docs/SPECS.md`, `docs/UI-REDESIGN.md`, `docs/dexlet_v1_implementation_plan.md`
 
 ---
 
@@ -24,15 +24,15 @@ src/
     │       ├── lib.rs                      # Public re-exports
     │       ├── error.rs                    # CoreError (thiserror) & CoreResult
     │       ├── palette.rs                  # Locked Aurora RGBA/Hex constants
-    │       ├── models.rs                   # Domain DTOs (incl. PomodoroSessionRecord)
+    │       ├── models.rs                   # Domain DTOs (DashboardTab, PomodoroCommand, PetReaction, ...)
     │       ├── db/
     │       │   ├── mod.rs                  # Storage (WAL init, migrations & typed CRUD)
     │       │   └── schema.sql              # Idempotent V1 DDL (7 tables)
     │       ├── platform/
-    │       │   ├── mod.rs                  # PlatformTracker trait & ActiveWindowInfo
+    │       │   ├── mod.rs                  # PlatformTracker trait, ActiveWindowInfo, human_display_name
     │       │   ├── win32.rs                # #[cfg(windows)] Win32 API implementation
     │       │   └── stub.rs                 # #[cfg(not(windows))] safe fallback stub
-    │       ├── tracker.rs                  # UsageTracker (idle cutoff, <3s coalescing, self-exclusion)
+    │       ├── tracker.rs                  # UsageTracker (idle cutoff, <3s coalescing, coding apps, self-exclusion)
     │       ├── pomodoro.rs                 # PomodoroEngine (monotonic Instant state machine)
     │       ├── reminders.rs                # ReminderScheduler (recurrence & break nudge)
     │       └── ipc.rs                      # Dual-pipe NDJSON protocol (DEFAULT_PIPE_NAME, UI_PIPE_NAME)
@@ -41,38 +41,35 @@ src/
     │   ├── Cargo.toml
     │   ├── build.rs                        # Procedural multi-res .ico (16/32/48/256) + winresource
     │   └── src/
-    │       ├── main.rs                     # GUI subsystem, WakePet guard, winit loop & global hit-test poll
-    │       ├── window.rs                   # Transparent 240x240 window, SPI_GETWORKAREA & clamping
+    │       ├── main.rs                     # GUI subsystem, WakePet guard, winit loop, hit-test poll, timer, popover launch
+    │       ├── window.rs                   # Transparent 240x240 window, monitor work areas, popover placement, anchoring
     │       ├── drag.rs                     # Click/double-click/drag controller & 24px edge snap
-    │       ├── hit_test.rs                 # AlphaHitMask (forgiving padding) & screen_cursor_to_local_logical
+    │       ├── hit_test.rs                 # AlphaHitMask (forgiving padding), mini-pill hit & local logical cursor
     │       ├── pet.rs                      # PetStateMachine (13 moods, blink, micro-anims, priority)
-    │       ├── radial_wheel.rs             # WheelAction & polar hit-testing
-    │       ├── onboarding.rs               # First-run "NAME YOUR DEXLET:" state (24-char cap, "Dex")
-    │       ├── tray.rs                     # Procedural 32x32 RGBA tray icon & open_or_focus_dashboard
+    │       ├── tray.rs                     # Procedural 32x32 RGBA tray icon & menu actions
     │       └── render/
-    │           ├── mod.rs                  # OverlayRenderer (dirty-flag pixmap -> softbuffer)
+    │           ├── mod.rs                  # OverlayRenderer (dirty-flag pixmap -> softbuffer, mascot + pill)
     │           ├── mascot.rs               # Hexagon body, visor, spark antennae & MascotPose
     │           ├── expressions.rs          # Eye/mouth morphs, brows & contextual props
-    │           ├── wheel.rs                # 6-segment Aurora radial wheel & vector icons
-    │           ├── card.rs                 # Floating onboarding prompt card renderer
-    │           └── glyphs.rs               # Overlay-only stroke vector glyphs (labels & onboarding)
+    │           └── pill.rs                 # Live Focus mini-pill (ring gauge + 7-segment MM:SS) + pill hit rect
     │
     └── dexlet-ui/
         ├── Cargo.toml                      # cpui 0.4.0 + cpui-icons 0.4.0 (zero GPU)
         ├── build.rs                        # Procedural multi-res .ico (16/32/48/256) + winresource
         └── src/
-            ├── main.rs                     # GUI subsystem, --tab CLI parsing & cpui::run entry point
-            ├── app.rs                      # DashboardApp (cpui::App, dual-pipe Waker bridge, autosave)
+            ├── main.rs                     # GUI subsystem, CLI parsing & cpui::run entry point
+            ├── app.rs                      # DashboardApp (cpui::App, popover shell, IPC/Waker, springs, autosave, onboarding)
+            ├── spring.rs                   # Interruptible damped spring + MotionStyle::{Spring, Calm}
             ├── autostart.rs                # HKCU Run registry toggle for sibling dexlet-overlay.exe
-            ├── theme.rs                    # Aurora Theme builder, formatting & filter helpers
+            ├── theme.rs                    # Quiet Dark Glass cpui Theme, formatting & filter helpers
             └── views/
-                ├── mod.rs                  # Shared sidebar & view exports
-                ├── stats.rs                # Screen Time analytics (Today / 7 Days, KPIs, bars)
-                ├── focus.rs                # Focus Timer (context-aware CTA, filtered recent sessions)
+                ├── mod.rs                  # row_style, section_label, ring_gauge, slim_bar, dot, CONTENT_HEIGHT
+                ├── focus.rs                # Focus Timer (ring gauge, CTA, filtered recent sessions)
                 ├── tasks.rs                # To-Dos (input, filters, checkboxes, icon buttons)
-                ├── notes.rs                # Quick Notes (tabs, title, cpui textarea, 500ms autosave)
-                ├── reminders.rs            # Reminders (presets, repeat rules, switches, trash)
-                └── settings.rs             # Pet identity, switches & segmented presets
+                ├── notes.rs                # Notes (note strip, title, cpui textarea, word count)
+                ├── reminders.rs            # Reminders (offset/repeat chips, relative labels, switches)
+                ├── stats.rs                # Screen Time (range toggle, ring gauge, tiles, slim bars)
+                └── settings.rs             # Pet identity, switches, segmented presets, autostart
 ```
 
 ---
@@ -96,7 +93,7 @@ Tables:
 * Openers: `Storage::open`, `Storage::open_in_memory`, `Storage::default_db_path`, `Storage::open_default`, `migrate`.
 * Pet Profile: `get_pet_profile`, `upsert_pet_profile` (trims, clamps to 24 chars, defaults empty to `"Dex"`), `update_pet_anchor`.
 * Settings: `get_setting`, `set_setting`, `load_app_settings`, `save_app_settings`.
-* Screen Time: `insert_or_extend_usage_session`, `daily_usage_summary`.
+* Screen Time: `insert_or_extend_usage_session`, `daily_usage_summary` (post-filters Dexlet self rows, polishes names via `human_display_name`, merges duplicates, re-sorts).
 * Pomodoro: `insert_pomodoro_session`, `complete_pomodoro_session`, `recent_pomodoro_sessions`.
 * To-Dos: `list_todos`, `add_todo`, `toggle_todo`, `delete_todo`, `reorder_todos`.
 * Notes: `get_or_create_default_note`, `list_notes`, `create_note`, `rename_note`, `save_note`, `delete_note`.
@@ -110,17 +107,19 @@ Tables:
 * `ActiveWindowInfo { exe_name, display_name }`
 * `PlatformTracker`: `active_window()`, `idle_duration()`, `cursor_position()`, `is_foreground_fullscreen()`
 * `default_platform_tracker() -> Box<dyn PlatformTracker>`
+* `human_display_name(exe_name) -> String`: strips `.exe` / `.Root`, maps known Windows/UWP names, unions PascalCase, title-cases separators, falls back to the raw stem.
 
 ### 3.2 Usage Tracker (`dexlet-core::tracker`)
 * **Constants:** `MIN_SESSION_SECS = 3`, `DEEP_SLEEP_IDLE_SECS = 600`, `EXCLUDED_SELF_EXES = ["dexlet-overlay.exe", "dexlet-ui.exe"]`.
-* **Self-Tracking Exclusion:** Any foreground window matching `EXCLUDED_SELF_EXES` (case-insensitive) flushes the previous session and records no usage row.
+* **Self-Tracking Exclusion:** Any foreground window matching `is_excluded_self_executable` / `is_excluded_self_identity` (case-insensitive, also `dexlet overlay` / `dexlet ui` window names) flushes the previous session and records no usage row.
+* **Coding Detection:** `is_coding_executable` matches normalized executable names tolerantly (case-insensitive, `.exe` optional) against configured `coding_apps`; defaults include `Code.exe`, `devenv.exe`, `WindowsTerminal.exe`, `alacritty.exe`, `wezterm-gui.exe`, `idea64.exe`, `rustrover64.exe`, `antigravity.exe`, `antigravityide.exe`, `zed.exe`, `sublime_text.exe`.
 * **Idle Cutoff:** When `idle_duration >= settings.idle_threshold_secs`, flushes active session and returns `is_idle = true` (and `is_deep_sleep = true` at `>= 600 s`).
 * **Short-Switch Coalescing:** Switches lasting `< 3 s` are discarded without writing to SQLite.
 
 ### 3.3 Pomodoro Engine (`dexlet-core::pomodoro`)
 * `PomodoroPhase`: `Idle` (`#[default]`), `Focus`, `ShortBreak`, `LongBreak`.
 * `PomodoroEvent`: `PhaseCompleted { completed_phase, next_phase }`.
-* Monotonic `std::time::Instant` countdown with `start_focus`, `pause`, `resume`, `reset`, `skip_phase`, `tick`, `tick_at`. Every 4th completed focus block triggers `LongBreak`.
+* Monotonic `std::time::Instant` countdown with `start_focus`, `pause`, `resume`, `reset`, `skip_phase`, `tick`, `tick_at`, plus `phase()`, `remaining()`, `is_running()`, `progress()`, `completed_focus_blocks()`. Every 4th completed focus block triggers `LongBreak`.
 
 ### 3.4 Reminder Scheduler (`dexlet-core::reminders`)
 * `evaluate_due(now, storage)` handles one-time (`None`), `daily`, `weekdays`, and `hourly_interval:<mins>`.
@@ -131,7 +130,7 @@ Tables:
 ## 4. Dual-Pipe IPC Protocol Specification (`dexlet-core::ipc`)
 
 * **Overlay Pipe (`DEFAULT_PIPE_NAME`):** `\\.\pipe\dexlet-ipc` (Unix: `/tmp/dexlet-ipc.sock`).
-* **Dashboard Pipe (`UI_PIPE_NAME`):** `\\.\pipe\dexlet-ui-ipc` (Unix: `/tmp/dexlet-ui-ipc.sock`).
+* **Popover Pipe (`UI_PIPE_NAME`):** `\\.\pipe\dexlet-ui-ipc` (Unix: `/tmp/dexlet-ui-ipc.sock`).
 * **Encoding:** Newline-delimited JSON (`NDJSON`), UTF-8, max payload `16,384` bytes, Windows `ERROR_PIPE_BUSY` wait capped at `250 ms`.
 
 ```rust
@@ -140,40 +139,56 @@ Tables:
 pub enum IpcMessage {
     FocusTab { tab: DashboardTab },
     TriggerReaction { reaction: PetReaction },
-    PomodoroSync {
-        phase: PomodoroPhase,
-        remaining_secs: u64,
-        is_running: bool,
-    },
+    OpenPopover { tab: DashboardTab, dx: f32, dy: f32, work_w: f32, work_h: f32 },
+    ClosePopover,
+    OpenOnboarding { dx: f32, dy: f32, work_w: f32, work_h: f32 },
+    SettingsUpdated,
+    TogglePomodoro,
+    PomodoroCommand { command: PomodoroCommand }, // Start | Pause | Resume | Skip | Reset | Toggle
+    PomodoroSync { phase: PomodoroPhase, remaining_secs: u64, is_running: bool, completed_blocks: u32 },
     WakePet,
     Ping,
 }
 ```
 
+Ownership of each pipe:
+* Overlay (`DEFAULT_PIPE_NAME`) receives `TriggerReaction`, `PomodoroCommand`, `SettingsUpdated`, `ClosePopover`, `WakePet`, `Ping`, and legacy `FocusTab`. It sends `PomodoroSync` to `UI_PIPE_NAME` (immediately after opening/a command, then at most twice a second while open and changed).
+* Popover (`UI_PIPE_NAME`) receives `OpenPopover`, `OpenOnboarding`, `ClosePopover`, `FocusTab`, `PomodoroSync`, `TogglePomodoro`. It sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, and `ClosePopover` to `DEFAULT_PIPE_NAME`.
+
 ---
 
-## 5. Overlay Rendering, Hit-Testing & Radial Wheel (`dexlet-overlay`)
+## 5. Overlay Rendering, Hit-Testing & Popover Anchoring (`dexlet-overlay`)
 
 * **Logical Canvas:** `240 × 240` logical px scaled by `window.scale_factor()`.
 * **Mascot Anchor:** `(120.0, 188.0)`, body footprint `56 × 52` logical px.
-* **Radial Wheel Geometry:** Centered at `(120.0, 114.0)`, `R_in = 34.0`, `R_out = 94.0`:
-  * `0` (`0°–60°`): **FOCUS** → `DashboardTab::Pomodoro` (`--tab focus`)
-  * `1` (`60°–120°`): **TASKS** → `DashboardTab::Todos` (`--tab tasks`)
-  * `2` (`120°–180°`): **NOTES** → `DashboardTab::Notepad` (`--tab notes`)
-  * `3` (`180°–240°`): **REMIND** → `DashboardTab::Reminders` (`--tab reminders`)
-  * `4` (`240°–300°`): **STATS** → `DashboardTab::ScreenTime` (`--tab stats`)
-  * `5` (`300°–360°`): **SLEEP** → toggles `PetStateMachine::toggle_manual_sleep()`
-* **Hit-Testing (`WS_EX_TRANSPARENT` Fix):** `screen_cursor_to_local_logical(cursor_screen, inner_position, scale_factor)` is polled every `30 ms` inside window bounds (`100 ms` outside) so `set_cursor_hittest(true)` always recovers cleanly after click-through. `AlphaHitMask::is_hit_forgiving` adds `3.0` logical px padding around opaque pixels (`alpha >= 16`).
+* **Live Focus Mini-Pill (`render/pill.rs`):** Capsule at `x = 62`, `y = 80`, `w = 116`, `h = 40` logical px, drawn when the Focus timer is running, the popover is closed, and onboarding is done. Ring gauge centered at `(PILL_X + 35.5, 100)`, radius `11`, stroke `3`, start angle `-π/2`; seven-segment `MM:SS` starts at `x = PILL_X + 54.5` with 5.6 × 9.6 px digits and 2.4 px gaps. Mint on focus, ice-mint/mist on breaks. `PillState` carries `visible`, `progress`, `remaining_secs`, `is_break`.
+* **Multi-Monitor Work Areas (`window.rs`):** `enumerate_work_areas()` uses `EnumDisplayMonitors` + `GetMonitorInfoW` (`rcWork` in physical px); `work_area_for_point(point)` selects the monitor containing the point and falls back to primary. `popover_placement(pet_rect, work_area)` returns `(dx, dy)` logical offsets from the work-area origin: horizontally centred over the pet and clamped with an `8 px` margin; vertically above the pet with a `10 px` gap when it fits, else below with the same gap, else clamped.
+* **Constants:** `POPOVER_WINDOW_W = 392`, `POPOVER_WINDOW_H = 552`, `POPOVER_PET_GAP = 10`, `POPOVER_WORK_MARGIN = 8`.
+* **Hit-Testing (`WS_EX_TRANSPARENT` Fix):** `screen_cursor_to_local_logical(cursor_screen, inner_position, scale_factor)` is polled every `30 ms` inside window bounds (`100 ms` outside) so `set_cursor_hittest(true)` always recovers cleanly after click-through. `AlphaHitMask::is_hit_forgiving` adds `3.0` logical px padding around opaque pixels (`alpha >= 16`). `should_hit_logical` also accepts the drag/click rect and the visible mini-pill hit rect.
 * **Single-Instance Guard:** Probes `DEFAULT_PIPE_NAME` with `IpcMessage::WakePet` on launch and exits with `ExitCode::SUCCESS` if reachable.
 
 ---
 
-## 6. On-Demand Dashboard Architecture (`dexlet-ui` on `cpui`)
+## 6. Pet-Attached Glass Popover (`dexlet-ui` on `cpui`)
 
-* **Framework:** `cpui 0.4.0` + `cpui-icons 0.4.0` (100% CPU, zero GPU context, native font shaping, selection, clipboard, IME).
-* **CLI Contract:** `dexlet-ui [--tab <stats|focus|tasks|notes|reminders|settings>]` (also accepts legacy aliases `screen_time`, `pomodoro`, `todos`, `notepad`; defaults to `ScreenTime`).
-* **Theme Mapping:** `Theme::dark()` mapped to Aurora tokens (`background = #061826`, `surface = #0C2131`, `muted = #173247`, `accent = #2AEAB9`, `accent_foreground = #061826`, `foreground = #CBEFEB`).
-* **Window:** Default `860 × 580` logical px, min `720 × 480`, title `"Dexlet — Companion Dashboard"`.
-* **Focus Timer UX:** Context-aware primary button (`Start Focus` when `Idle`, `Pause` when running, `Resume` when paused); Recent Sessions hides aborted micro-runs (`!completed && actual_secs < 10`).
-* **Notes Autosave:** Debounced `500 ms` after edits; synchronous flush on note switch, tab switch, and `close_requested`.
+* **Framework:** `cpui 0.4.0` + `cpui-icons 0.4.0` (100% CPU, zero GPU context, native font shaping, selection, clipboard, IME, per-pixel alpha layered window).
+* **Window:** `Options` with `size(392, 552)`, `resizable(false)`, `decorations(false)`, `transparent(true)`, `always_on_top(true)`, `skip_taskbar(true)`, `focused(true)`; visible panel `368 × 528` with `12 px` shadow margin, radius `20`.
+* **CLI Contract:** `dexlet-ui [--tab <focus|tasks|notes|reminders|stats|settings>] [--onboarding] [--start-focus] [--dx <f32> --dy <f32> --work-w <f32> --work-h <f32>]` (also accepts legacy aliases `pomodoro`, `todos`, `notepad`, `screen_time`; defaults to `focus`).
+* **Theme:** Quiet Dark Glass (`GLASS = #08131E @ 90 %`, `GLASS_SOFT = #0E2130 @ 55 %`, `ROW_TINT = #FFFFFF @ 4.5 %`, `RIM = #CBEFEB @ 10 %`, `MINT = #2AEAB9`, `MIST = #E6F4F1`, `SLATE_TEXT = #8EA3B0`, `MUTED_SLATE = #5F7483`, `TRACK = #FFFFFF @ 8 %`, `DANGER = #EF6464`). See `docs/UI-REDESIGN.md`.
+* **Shell:** fixed panel height (content height `398`); top sheen, header (pet name + status, Settings gear, Pin, Close), 5-item sliding segmented pill (`Focus`, `Tasks`, `Notes`, `Remind`, `Stats`), then the active view. Onboarding swaps the body for a centered glass card (`Name your Dexlet`, 24-char input, `Let's go`).
+* **Spring Motion (`spring.rs`):** `Spring::preset(value, stiffness, damping)` with semi-implicit stepping, `set_target`, `snap_to`, `is_settled`, and `step(dt, MotionStyle)`; `MotionStyle::{Spring, Calm}` where Calm snaps immediately. Entrance/exit uses stiffness `420`, damping `34`, stepped at `16 ms`; exit quits after `CLOSE_ANIMATION_MAX = 220 ms`.
+* **Focus Timer UX:** Context-aware primary button (`Start Focus` when `Idle`, `Pause` when running, `Resume` when paused); `Skip`/`Reset` disabled while idle. `PomodoroEngine` lives in the overlay; the popover mirrors `PomodoroSync` and sends `PomodoroCommand`. `filter_recent_sessions` hides every row with `actual_secs < 10` (completed or aborted). Focus and break rows use distinct icons (`Timer` mint vs `Coffee` slate).
+* **Anchor Apply:** `PopoverAnchor { dx, dy, work_w, work_h }`; on first frame and after each `OpenPopover`/`OpenOnboarding`, the app finds the `ui.monitors()` entry whose `work_area` matches `(work_w, work_h)` (primary fallback), adds `dx`/`dy`, and calls `ui.set_window_position`.
+* **Focus & Dismissal:** `FOCUS_LOSS_GRACE = 260 ms`; once the window has been focused, loss of focus collapses the popover unless pinned. `Esc`, Close, `ClosePopover`, or clicking the pet again collapse it. `reopen()` cancels a pending close if the overlay re-opens mid-fade.
+* **Notes Autosave:** `NOTE_AUTOSAVE_DEBOUNCE = 500 ms`; synchronous `flush_note` on note switch, tab switch, collapse, `close_requested`, and `Drop`. On exit the popover sends `ClosePopover` to `DEFAULT_PIPE_NAME` so the overlay clears its open-tab state.
+* **Live Settings:** saves through `Storage::save_app_settings`, flashes `Saved`, and sends `SettingsUpdated` to the overlay, which reloads settings and re-syncs the timer. `motion_style` is persisted under the `settings` key `motion_style` (`spring` | `calm`).
 * **To-Do Reaction Hook:** Checking an incomplete task complete persists to SQLite and sends `IpcMessage::TriggerReaction { reaction: PetReaction::TaskComplete }` to `DEFAULT_PIPE_NAME`.
+* **Reminders:** Trigger labels are humanized relative to local `now` (`Today · 15:00`, `Tomorrow · 09:30`, `Dec 30 · 15:00`, `Dec 30, 2027 · 15:00`) with raw fallback for unparseable strings.
+
+---
+
+## 7. Test & Offscreen Verification Hooks
+
+* `dexlet-core`: unit tests for storage/WAL, self-exclusion, Antigravity detection, human names, Pomodoro, reminders, IPC round-trip.
+* `dexlet-overlay`: unit tests for popover placement/clamping, work-area selection, pill rendering/hit, mascot alpha hit-testing, drag/double-click.
+* `dexlet-ui`: unit tests for spring convergence/interruption/calm, theme filters/formatting, reminder labels, CLI parsing; plus `every_tab_and_onboarding_render_offscreen`, which renders all six tabs and onboarding through `cpui::Offscreen` (and dumps raw RGBA frames when `DEXLET_PREVIEW_DIR` is set for visual review).
