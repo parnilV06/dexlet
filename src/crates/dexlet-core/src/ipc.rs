@@ -8,7 +8,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
-use crate::models::{DashboardTab, PetReaction, PomodoroCommand, PreviewKind, ToggleHotkey};
+use crate::models::{
+    DashboardTab, PetReaction, PomodoroCommand, PreviewKind, SoundCue, ToggleHotkey,
+};
 use crate::pomodoro::PomodoroPhase;
 
 /// Maximum allowed NDJSON frame size in bytes (16 KB per `docs/TRD.md`).
@@ -82,6 +84,8 @@ pub enum IpcMessage {
     RemindersUpdated,
     /// Run a live animation/toast preview on the pet.
     TriggerPreview { preview: PreviewKind },
+    /// Play a synthesized micro-sound cue inside `dexlet-overlay`.
+    PlaySound { cue: SoundCue },
     /// Lightweight liveness probe.
     Ping,
 }

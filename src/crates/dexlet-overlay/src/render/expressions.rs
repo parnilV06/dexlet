@@ -8,7 +8,9 @@ use tiny_skia::{
 };
 
 use crate::pet::PetMood;
-use crate::render::mascot::{build_diamond_spark, build_rounded_rect, solid_paint, MascotPose};
+use crate::render::mascot::{
+    build_diamond_spark, build_rounded_rect, solid_paint, MascotPose, MicroGlyph,
+};
 
 /// Render eye morphs, mouth, brow accents, and visor decals for `pose.mood`.
 pub fn draw_expression(
@@ -71,8 +73,37 @@ pub fn draw_expression(
         PetMood::OverdueAlert => {
             draw_x_eyes(pixmap, cx, eye_cy, eye_spacing, &mint, transform);
         }
-        PetMood::Drowsy | PetMood::LateNightOwl => {
+        PetMood::Drowsy => {
             draw_half_lidded_eyes(pixmap, cx + ox, eye_cy, eye_spacing, &mint, transform);
+        }
+        PetMood::LateNightOwl => {
+            if pose.happy_eyes {
+                draw_happy_arch_eyes(pixmap, cx + ox, eye_cy, eye_spacing, &mint, transform);
+            } else if pose.wink {
+                draw_pill_eye(
+                    pixmap,
+                    cx - eye_spacing + ox,
+                    eye_cy,
+                    5.5,
+                    10.5,
+                    true,
+                    &mint,
+                    &mist,
+                    transform,
+                );
+                let mut wink = PathBuilder::new();
+                let wx = cx + eye_spacing + ox;
+                wink.move_to(wx - 4.0, eye_cy + 1.2);
+                wink.quad_to(wx, eye_cy - 3.0, wx + 4.0, eye_cy + 1.2);
+                stroke_path(pixmap, wink.finish(), &mint, 2.2, transform);
+            } else if pose.wide_eyes {
+                for side in [-1.0_f32, 1.0_f32] {
+                    let ex = cx + side * eye_spacing + ox;
+                    draw_pill_eye(pixmap, ex, eye_cy, 6.2, 12.2, true, &mint, &mist, transform);
+                }
+            } else {
+                draw_half_lidded_eyes(pixmap, cx + ox, eye_cy, eye_spacing, &mint, transform);
+            }
         }
         PetMood::SkepticalCheck => {
             draw_half_lidded_eye(pixmap, cx - eye_spacing + ox, eye_cy, &mint, transform);
@@ -144,21 +175,12 @@ pub fn draw_expression(
                 );
             }
         }
-        PetMood::CodingMode => {
-            let eye_h = 10.5 * pose.blink_scale.clamp(0.15, 1.0);
-            for side in [-1.0_f32, 1.0_f32] {
-                let ex = cx + side * eye_spacing + ox;
-                draw_pill_eye(
-                    pixmap, ex, eye_cy, 5.5, eye_h, false, &mint, &mist, transform,
-                );
-                if pose.blink_scale >= 0.45 {
-                    draw_code_glint(pixmap, ex, eye_cy, side < 0.0, &mist, transform);
-                }
-            }
-        }
-        PetMood::NeutralIdle => {
-            if pose.wink {
-                // Playful wink: left eye open, right eye closed arc.
+        PetMood::NeutralIdle | PetMood::CodingMode
+            if pose.happy_eyes || pose.wink || pose.droopy_eyes || pose.wide_eyes =>
+        {
+            if pose.happy_eyes {
+                draw_happy_arch_eyes(pixmap, cx + ox, eye_cy, eye_spacing, &mint, transform);
+            } else if pose.wink {
                 draw_pill_eye(
                     pixmap,
                     cx - eye_spacing + ox,
@@ -172,25 +194,45 @@ pub fn draw_expression(
                 );
                 let mut wink = PathBuilder::new();
                 let wx = cx + eye_spacing + ox;
-                wink.move_to(wx - 3.6, eye_cy + 1.0);
-                wink.quad_to(wx, eye_cy - 2.6, wx + 3.6, eye_cy + 1.0);
-                stroke_path(pixmap, wink.finish(), &mint, 2.0, transform);
+                wink.move_to(wx - 4.0, eye_cy + 1.2);
+                wink.quad_to(wx, eye_cy - 3.0, wx + 4.0, eye_cy + 1.2);
+                stroke_path(pixmap, wink.finish(), &mint, 2.2, transform);
+            } else if pose.droopy_eyes {
+                draw_half_lidded_eyes(pixmap, cx + ox, eye_cy + 0.5, eye_spacing, &mint, transform);
             } else {
-                let eye_h = 10.5 * pose.blink_scale.clamp(0.15, 1.0);
                 for side in [-1.0_f32, 1.0_f32] {
                     let ex = cx + side * eye_spacing + ox;
-                    draw_pill_eye(
-                        pixmap,
-                        ex,
-                        eye_cy,
-                        5.5,
-                        eye_h,
-                        pose.blink_scale >= 0.45,
-                        &mint,
-                        &mist,
-                        transform,
-                    );
+                    draw_pill_eye(pixmap, ex, eye_cy, 6.2, 12.2, true, &mint, &mist, transform);
                 }
+            }
+        }
+        PetMood::CodingMode => {
+            let eye_h = 10.5 * pose.blink_scale.clamp(0.15, 1.0);
+            for side in [-1.0_f32, 1.0_f32] {
+                let ex = cx + side * eye_spacing + ox;
+                draw_pill_eye(
+                    pixmap, ex, eye_cy, 5.5, eye_h, false, &mint, &mist, transform,
+                );
+                if pose.blink_scale >= 0.45 {
+                    draw_code_glint(pixmap, ex, eye_cy, side < 0.0, &mist, transform);
+                }
+            }
+        }
+        PetMood::NeutralIdle => {
+            let eye_h = 10.5 * pose.blink_scale.clamp(0.15, 1.0);
+            for side in [-1.0_f32, 1.0_f32] {
+                let ex = cx + side * eye_spacing + ox;
+                draw_pill_eye(
+                    pixmap,
+                    ex,
+                    eye_cy,
+                    5.5,
+                    eye_h,
+                    pose.blink_scale >= 0.45,
+                    &mint,
+                    &mist,
+                    transform,
+                );
             }
         }
     }
@@ -233,41 +275,142 @@ pub fn draw_expression(
         }
     }
 
-    // 3. Idle micro-action overlays: diagonal visor glint sweep + shy blush.
-    if pose.visor_glint > 0.0 && pose.visor_glint < 1.0 && pose.mood == PetMood::NeutralIdle {
-        let gx = cx - 15.0 + pose.visor_glint * 30.0;
-        let glint = rgba_paint([203, 239, 235, 96]);
+    // 3. Idle micro-action overlays: diagonal visor glint sweep + rosy-mint blush.
+    if pose.visor_glint > 0.0
+        && pose.visor_glint < 1.0
+        && matches!(
+            pose.mood,
+            PetMood::NeutralIdle | PetMood::CodingMode | PetMood::LateNightOwl
+        )
+    {
+        let gx = cx - 16.0 + pose.visor_glint * 32.0;
+        let glint = rgba_paint([203, 239, 235, 140]);
         draw_line(
             pixmap,
-            gx - 2.5,
-            visor_cy - 9.5,
-            gx + 1.5,
-            visor_cy + 9.5,
-            2.4,
+            gx - 2.8,
+            visor_cy - 10.0,
+            gx + 1.6,
+            visor_cy + 10.0,
+            3.0,
             &glint,
             transform,
         );
         draw_line(
             pixmap,
-            gx + 2.0,
-            visor_cy - 8.0,
-            gx + 5.2,
-            visor_cy + 8.0,
-            1.2,
+            gx + 2.4,
+            visor_cy - 8.5,
+            gx + 5.6,
+            visor_cy + 8.5,
+            1.4,
             &glint,
             transform,
         );
     }
-    if pose.blush > 0.0 && pose.mood == PetMood::NeutralIdle {
-        let alpha = (140.0 * pose.blush).round().clamp(0.0, 255.0) as u8;
+    if pose.blush > 0.0
+        && matches!(
+            pose.mood,
+            PetMood::NeutralIdle | PetMood::CodingMode | PetMood::LateNightOwl
+        )
+    {
+        let alpha = (175.0 * pose.blush).round().clamp(0.0, 255.0) as u8;
         draw_cheek_blush(
             pixmap,
             cx,
             visor_cy + 4.0,
-            [203, 239, 235, alpha],
+            [248, 168, 184, alpha],
             transform,
         );
     }
+}
+
+/// Draw the tapered over-head headband arch behind Dexlet's body & antennae so
+/// it hugs cleanly ~3 px outside the rounded hexagon crown and terminates right
+/// into the top center of the left/right earcup shells.
+pub fn draw_headband(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    transform: Transform,
+) {
+    // Anchor points tracing ~3 px outside the rounded hexagon top & sloped sides.
+    let crown_y = cy - half_h - 4.2;
+    let deep_slate = rgba_paint([17, 40, 58, 255]); // #11283A
+    let outer_slate = solid_paint(OCEANIC_SLATE); // #173247
+    let soft_rim = rgba_paint([203, 239, 235, 92]); // subtle ~36% Ice Mint Mist
+
+    // Tapered ribbon polygon (thicker 4.2 px at crown, tapering to 2.6 px at earcup joins).
+    let samples = 24;
+    let mut outer_pts = Vec::with_capacity(samples + 1);
+    let mut inner_pts = Vec::with_capacity(samples + 1);
+
+    let p0 = (cx - half_w - 4.4, cy - 6.8);
+    let c1 = (cx - half_w - 5.2, cy - half_h - 5.2);
+    let c2 = (cx + half_w + 5.2, cy - half_h - 5.2);
+    let p3 = (cx + half_w + 4.4, cy - 6.8);
+
+    // Sample a smooth cubic arch whose apex sits cleanly above the flat top edge.
+    let eval_arch = |t: f32| -> (f32, f32) {
+        let t = t.clamp(0.0, 1.0);
+        let u = 1.0 - t;
+        let x =
+            u * u * u * p0.0 + 3.0 * u * u * t * c1.0 + 3.0 * u * t * t * c2.0 + t * t * t * p3.0;
+        let base_y =
+            u * u * u * p0.1 + 3.0 * u * u * t * c1.1 + 3.0 * u * t * t * c2.1 + t * t * t * p3.1;
+        // Guard sin() >= 0.0 so f32 PI rounding at t=1.0 never produces NaN in powf().
+        let flat_lift = (t * std::f32::consts::PI).sin().max(0.0).powf(0.6) * 2.4;
+        let y = (base_y - flat_lift).max(crown_y - 3.6);
+        (x, y)
+    };
+
+    for i in 0..=samples {
+        let t = i as f32 / samples as f32;
+        let (x, y) = eval_arch(t);
+        let prev = eval_arch((t - 0.02).max(0.0));
+        let next = eval_arch((t + 0.02).min(1.0));
+        let tx = next.0 - prev.0;
+        let ty = next.1 - prev.1;
+        let len = (tx * tx + ty * ty).sqrt().max(0.001);
+        // Outward normal pointing upward/away from head center.
+        let nx = ty / len;
+        let ny = -tx / len;
+
+        let half_thick = 1.3 + 0.85 * (t * std::f32::consts::PI).sin();
+        outer_pts.push((x + nx * half_thick, y + ny * half_thick));
+        inner_pts.push((x - nx * half_thick, y - ny * half_thick));
+    }
+
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in outer_pts.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    for &(x, y) in inner_pts.iter().rev() {
+        pb.line_to(x, y);
+    }
+    pb.close();
+    if let Some(band_path) = pb.finish() {
+        pixmap.fill_path(&band_path, &outer_slate, FillRule::Winding, transform, None);
+        stroke_path(pixmap, Some(band_path), &deep_slate, 0.8, transform);
+    }
+
+    // Subtle 1 px top specular rim across the upper crown only (t in 0.14..=0.86).
+    let mut rim_pb = PathBuilder::new();
+    let start_idx = 3;
+    let end_idx = samples - 3;
+    for (k, i) in (start_idx..=end_idx).enumerate() {
+        let (x, y) = outer_pts[i];
+        if k == 0 {
+            rim_pb.move_to(x, y + 0.45);
+        } else {
+            rim_pb.line_to(x, y + 0.45);
+        }
+    }
+    stroke_path(pixmap, rim_pb.finish(), &soft_rim, 0.95, transform);
 }
 
 /// Render contextual flat 2D props around the mascot silhouette.
@@ -285,18 +428,67 @@ pub fn draw_props(
 
     match pose.mood {
         PetMood::PomodoroFocus | PetMood::DeepFlow => {
-            // Flat over-ear headphones hugging the left/right hexagon flanks.
+            // Sleek over-ear studio cans seated flush on the left/right bevels,
+            // centered on the visor/eye axis. Headband is drawn behind the body
+            // in `mascot::draw_mascot` via `draw_headband`.
+            let ear_cy = cy - 0.8;
+            let deep_pad = rgba_paint([6, 24, 38, 255]); // #061826 cushion
+            let yoke_slate = rgba_paint([17, 40, 58, 255]); // #11283A hinge cap
+            let soft_rim = rgba_paint([203, 239, 235, 96]); // ~38% subtle rim
+            let mint = solid_paint(AURORA_MINT);
+            let is_deep = pose.mood == PetMood::DeepFlow;
+
             for side in [-1.0_f32, 1.0_f32] {
-                let cup_x = cx + side * (half_w + 1.5);
-                if let Some(cup) = build_rounded_rect(cup_x, cy - 1.0, 6.5, 16.0, 3.0) {
-                    pixmap.fill_path(&cup, &slate, FillRule::Winding, transform, None);
-                    stroke_path(pixmap, Some(cup), &mist, 1.4, transform);
+                // Inner Midnight Abyss cushion pad hugging the outer hexagon flank.
+                let pad_x = cx + side * (half_w + 0.4);
+                if let Some(pad) = build_rounded_rect(pad_x, ear_cy, 4.4, 16.0, 2.2) {
+                    pixmap.fill_path(&pad, &deep_pad, FillRule::Winding, transform, None);
+                }
+
+                // Compact yoke hinge cap receiving the headband end cleanly.
+                let yoke_x = cx + side * (half_w + 4.4);
+                if let Some(yoke) = build_rounded_rect(yoke_x, ear_cy - 6.8, 3.6, 3.0, 1.3) {
+                    pixmap.fill_path(&yoke, &yoke_slate, FillRule::Winding, transform, None);
+                    stroke_path(pixmap, Some(yoke), &soft_rim, 0.7, transform);
+                }
+
+                // Outward-curved D-shaped studio-can shell in Oceanic Slate.
+                let inner_x = cx + side * (half_w + 1.4);
+                let outer_x = cx + side * (half_w + 7.6);
+                let top_y = ear_cy - 6.8;
+                let bot_y = ear_cy + 6.8;
+                let mut shell_pb = PathBuilder::new();
+                shell_pb.move_to(inner_x, top_y);
+                shell_pb.quad_to(
+                    outer_x + side * 0.4,
+                    top_y - 0.3,
+                    outer_x + side * 0.6,
+                    ear_cy,
+                );
+                shell_pb.quad_to(outer_x + side * 0.4, bot_y + 0.3, inner_x, bot_y);
+                shell_pb.close();
+                if let Some(shell) = shell_pb.finish() {
+                    pixmap.fill_path(&shell, &slate, FillRule::Winding, transform, None);
+                    stroke_path(pixmap, Some(shell), &soft_rim, 0.95, transform);
+                }
+
+                // Subtle Aurora Mint indicator slit (tight soft glow in DeepFlow).
+                let slit_x = cx + side * (half_w + 4.8);
+                if is_deep {
+                    if let Some(glow) = build_rounded_rect(slit_x, ear_cy, 3.4, 7.2, 1.7) {
+                        pixmap.fill_path(
+                            &glow,
+                            &rgba_paint([42, 234, 185, 72]),
+                            FillRule::Winding,
+                            transform,
+                            None,
+                        );
+                    }
+                }
+                if let Some(slit) = build_rounded_rect(slit_x, ear_cy, 1.4, 5.2, 0.7) {
+                    pixmap.fill_path(&slit, &mint, FillRule::Winding, transform, None);
                 }
             }
-            let mut band = PathBuilder::new();
-            band.move_to(cx - half_w - 1.0, cy - 7.5);
-            band.quad_to(cx, cy - half_h - 10.0, cx + half_w + 1.0, cy - 7.5);
-            stroke_path(pixmap, band.finish(), &mist, 1.8, transform);
         }
         PetMood::Sleep => {
             // Three ascending `#CBEFEB` z Z z strokes floating top-right.
@@ -470,7 +662,7 @@ pub fn draw_props(
         }
     }
 
-    // Trailing mint spark dots while gliding across the desktop.
+    // Trailing mint spark dots while gliding or sky-looping across the desktop.
     if pose.roam_trail > 0.001 {
         let dir = if pose.roam_dir.abs() < 0.1 {
             1.0
@@ -479,14 +671,14 @@ pub fn draw_props(
         };
         let trail = pose.roam_trail.clamp(0.0, 1.0);
         for (i, (dist, dy, r)) in [
-            (8.0_f32, 8.0_f32, 2.6_f32),
-            (16.0, 3.0, 2.0),
-            (23.0, 9.0, 1.5),
+            (8.0_f32, 8.0_f32, 2.8_f32),
+            (17.0, 3.0, 2.2),
+            (25.0, 9.0, 1.7),
         ]
         .iter()
         .enumerate()
         {
-            let alpha = (trail * (150.0 - i as f32 * 38.0)).clamp(0.0, 255.0) as u8;
+            let alpha = (trail * (180.0 - i as f32 * 42.0)).clamp(0.0, 255.0) as u8;
             let sx = cx - dir * (half_w + dist);
             let sy = cy - half_h + dy;
             if let Some(dot) = build_diamond_spark(sx, sy, *r, *r) {
@@ -498,6 +690,136 @@ pub fn draw_props(
                     None,
                 );
             }
+        }
+    }
+
+    // Peripheral-readable floating micro-expression glyphs (always within 240×240).
+    draw_micro_glyph(pixmap, cx, cy, half_w, half_h, pose, transform);
+}
+
+fn draw_micro_glyph(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    pose: &MascotPose,
+    transform: Transform,
+) {
+    let t = pose.micro_t.clamp(0.0, 1.0);
+    let fade = (t * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+    if fade <= 0.01 {
+        return;
+    }
+    let alpha = (235.0 * fade).round().clamp(0.0, 255.0) as u8;
+    let mint = rgba_paint([42, 234, 185, alpha]);
+    let mist = rgba_paint([203, 239, 235, alpha]);
+    let blush_heart = rgba_paint([248, 168, 184, alpha]);
+
+    match pose.micro_glyph {
+        MicroGlyph::None => {}
+        MicroGlyph::Question => {
+            let qx = cx + half_w + 9.0;
+            let qy = cy - half_h - 6.0 - 4.0 * fade;
+            let mut pb = PathBuilder::new();
+            pb.move_to(qx - 3.2, qy - 5.0);
+            pb.quad_to(qx, qy - 9.0, qx + 3.4, qy - 5.0);
+            pb.quad_to(qx + 3.4, qy - 1.5, qx, qy - 0.5);
+            pb.line_to(qx, qy + 1.8);
+            stroke_path(pixmap, pb.finish(), &mist, 2.1, transform);
+            if let Some(dot) = circle_path(qx, qy + 4.8, 1.3) {
+                pixmap.fill_path(&dot, &mint, FillRule::Winding, transform, None);
+            }
+        }
+        MicroGlyph::Sparkles => {
+            let rise = 10.0 * t;
+            for (ox, oy, r, is_mint) in [
+                (-half_w - 8.0, -half_h + 2.0, 4.6, true),
+                (half_w + 9.0, -half_h - 3.0, 5.4, false),
+                (half_w + 11.0, 6.0, 3.6, true),
+                (-half_w - 10.0, 8.0, 3.2, false),
+            ] {
+                let p = if is_mint { &mint } else { &mist };
+                if let Some(star) = build_diamond_spark(cx + ox, cy + oy - rise, r, r) {
+                    pixmap.fill_path(&star, p, FillRule::Winding, transform, None);
+                }
+            }
+        }
+        MicroGlyph::Heart => {
+            let hx = cx + half_w + 9.0;
+            let hy = cy - half_h + 4.0 - 8.0 * t;
+            let s = 4.2 * (0.75 + 0.35 * fade);
+            let mut pb = PathBuilder::new();
+            pb.move_to(hx, hy + s * 0.9);
+            pb.cubic_to(
+                hx - s * 1.4,
+                hy - s * 0.2,
+                hx - s * 0.9,
+                hy - s * 1.3,
+                hx,
+                hy - s * 0.35,
+            );
+            pb.cubic_to(
+                hx + s * 0.9,
+                hy - s * 1.3,
+                hx + s * 1.4,
+                hy - s * 0.2,
+                hx,
+                hy + s * 0.9,
+            );
+            pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &blush_heart, FillRule::Winding, transform, None);
+            }
+        }
+        MicroGlyph::MusicNotes => {
+            for (idx, (ox, base_oy, delay)) in
+                [(half_w + 8.0, -2.0, 0.0_f32), (-half_w - 10.0, 4.0, 0.35)]
+                    .iter()
+                    .enumerate()
+            {
+                let lt = ((t - delay) / 0.65).clamp(0.0, 1.0);
+                let lf = (lt * std::f32::consts::PI).sin();
+                if lf <= 0.05 {
+                    continue;
+                }
+                let nx = cx + ox + (lt * std::f32::consts::TAU).sin() * 2.5;
+                let ny = cy - half_h + base_oy - lt * 16.0;
+                let na = (230.0 * lf).round().clamp(0.0, 255.0) as u8;
+                let p = if idx == 0 {
+                    rgba_paint([42, 234, 185, na])
+                } else {
+                    rgba_paint([203, 239, 235, na])
+                };
+                if let Some(head) = circle_path(nx, ny + 4.0, 2.3) {
+                    pixmap.fill_path(&head, &p, FillRule::Winding, transform, None);
+                }
+                draw_line(
+                    pixmap,
+                    nx + 2.0,
+                    ny + 3.5,
+                    nx + 2.0,
+                    ny - 5.0,
+                    1.7,
+                    &p,
+                    transform,
+                );
+                draw_line(
+                    pixmap,
+                    nx + 2.0,
+                    ny - 5.0,
+                    nx + 6.2,
+                    ny - 3.4,
+                    1.9,
+                    &p,
+                    transform,
+                );
+            }
+        }
+        MicroGlyph::SleepZ => {
+            let zx = cx + half_w + 4.0;
+            let zy = cy - half_h - 4.0 - 10.0 * t;
+            draw_z_glyph(pixmap, zx, zy, 5.2, &mist, transform);
         }
     }
 }

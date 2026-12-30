@@ -93,8 +93,13 @@ Popover-specific glass tokens (`GLASS #08131E @ 95 %` so text-heavy apps behind 
 6. Baseline (`NeutralIdle` + `NaturalBlink` + `CursorGlance` + Micro-Animations)
 
 ### 5.2 Exact Timing & Trigger Thresholds
-* **Idle Micro-Actions:** While awake and idle, one bounded ambient animation fires every `25–55 s` (`SparkPulse`, `CuriousGlance`, `Wink`, `MiniHop`, `VisorGlint`, `AntennaTwinkle`, `SleepyYawn`, `CheekBlush`; `420–1500 ms` each). They render only while active, never wake a hidden/sleeping pet, and settle to `0 %` idle CPU.
-* **Desktop Glide:** Every `1800–3600 s` (30–60 min) while idle and enabled, the mascot performs a `7.8 s` lap along the current monitor's `rcWork` (lift, glide, curious pause, return, settle). Strict guards cancel or skip the lap when the popover is open, Focus is running, Calm motion is active, the pet is hidden/fullscreen-suppressed, or the user clicks/drags; cancellation snaps or glides home, the saved anchor in SQLite is never written, and every frame stays inside `rcWork`.
+* **Idle Micro-Expressions & Personality (`PetPersonality`):**
+  * `Serious`: every `90–150 s`, calm subset only (visor glint, gentle curious tilt, subtle nod), `0.75×` amplitude, `2.0×` roam multiplier (`Glide` only), passive SFX muted.
+  * `Balanced` (default): every `18–35 s`, full 8-expression repertoire (`2.4–3.6 s` readable holds with crisp vector props: music notes, `?`, heart, sparkles, stretch `"O"` yawn, visor sweep, alert look-around, sleepy nod `z`), `1.0×` amplitude, `1.0×` roam multiplier, all 3 signature tricks.
+  * `Playful`: every `8–18 s`, weighted toward energetic expressions, `1.25×` amplitude (clamped inside `240×240`), `0.55×` roam multiplier (`5 min` floor), all 3 signature tricks + playful chirp.
+  * Normal active typing/mouse work does **not** suppress idle expressions; only sleep, Focus headphones, popover open, toast active, dragging, or roaming pauses them.
+* **Signature Roam Tricks (`Glide`, `PeekABoo`, `SkyLoop`):** Configurable `roam_interval_mins` (`10 / 20 / 30 / 60`, default `30`), randomized `0.8×..=1.2×` × personality multiplier, floored at `5 min`. Non-repeating rotation across allowed tricks; explicit previews close the popover/toast first so they run immediately. Same safety guards apply (awake, visible, not fullscreen-suppressed, popover closed, no toast, not in Focus, `idle_roam_enabled == true`, `Spring` motion, never writes saved anchor).
+* **Procedural Micro-Sounds:** In-memory `24 kHz` 16-bit mono PCM WAV cues synthesized in `dexlet-overlay/src/sound.rs` (`sound_enabled = true`, `sound_volume = 45` default). Played in the overlay via `PlaySoundW` so closing the popover never clips audio. Passive cues (`Glide`, `PetPlayful`) mute during sleep, hidden, fullscreen, Focus, and `Serious` mode.
 * **Natural Blink:** Randomized interval `3000 ms – 5000 ms`; blink squash duration `120 ms`.
 * **Cursor Glance:** Clamped to `±3.5 px` horizontal and `±2.0 px` vertical.
 * **Autonomous Micro-Animations:** Randomized interval `120 s – 240 s` while active (`SparkPulse`, `CuriousTilt`, `MicroHop`, `LeftRightScan`, `QuickYawn`; `420–900 ms`).

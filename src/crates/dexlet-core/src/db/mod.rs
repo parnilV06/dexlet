@@ -8,8 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    AppSettings, AppUsageSummary, Note, PetProfile, PomodoroSessionRecord, Reminder, ReminderKind,
-    TodoItem, ToggleHotkey,
+    normalize_roam_interval_mins, AppSettings, AppUsageSummary, Note, PetPersonality, PetProfile,
+    PomodoroSessionRecord, Reminder, ReminderKind, TodoItem, ToggleHotkey,
 };
 
 /// Current SQLite schema version tracked via `PRAGMA user_version`.
@@ -33,6 +33,10 @@ const KEY_CODING_APPS: &str = "coding_apps";
 const KEY_DISTRACTION_APPS: &str = "distraction_apps";
 const KEY_TOGGLE_HOTKEY: &str = "toggle_hotkey";
 const KEY_IDLE_ROAM_ENABLED: &str = "idle_roam_enabled";
+const KEY_ROAM_INTERVAL_MINS: &str = "roam_interval_mins";
+const KEY_PET_PERSONALITY: &str = "pet_personality";
+const KEY_SOUND_ENABLED: &str = "sound_enabled";
+const KEY_SOUND_VOLUME: &str = "sound_volume";
 const KEY_DEFAULT_REMINDERS_SEEDED: &str = "default_reminders_seeded";
 
 /// Sanitize a user-supplied pet name: trim whitespace, clamp to 24 chars, and
@@ -366,6 +370,24 @@ impl Storage {
         if let Some(v) = self.get_setting(KEY_IDLE_ROAM_ENABLED)? {
             settings.idle_roam_enabled = parse_bool(KEY_IDLE_ROAM_ENABLED, &v)?;
         }
+        if let Some(v) = self.get_setting(KEY_ROAM_INTERVAL_MINS)? {
+            if let Ok(parsed) = v.trim().parse::<u32>() {
+                settings.roam_interval_mins = normalize_roam_interval_mins(parsed);
+            }
+        }
+        if let Some(v) = self.get_setting(KEY_PET_PERSONALITY)? {
+            settings.pet_personality = PetPersonality::from_setting(&v);
+        }
+        if let Some(v) = self.get_setting(KEY_SOUND_ENABLED)? {
+            if let Ok(enabled) = parse_bool(KEY_SOUND_ENABLED, &v) {
+                settings.sound_enabled = enabled;
+            }
+        }
+        if let Some(v) = self.get_setting(KEY_SOUND_VOLUME)? {
+            if let Ok(vol) = v.trim().parse::<u8>() {
+                settings.sound_volume = vol.min(100);
+            }
+        }
         if let Some(v) = self.get_setting(KEY_CODING_APPS)? {
             settings.coding_apps = split_csv(&v);
         }
@@ -379,7 +401,7 @@ impl Storage {
     /// Persist all fields of [`AppSettings`] in a single transaction.
     pub fn save_app_settings(&mut self, settings: &AppSettings) -> CoreResult<()> {
         let tx = self.conn.transaction()?;
-        let pairs: [(&str, String); 8] = [
+        let pairs: [(&str, String); 12] = [
             (
                 KEY_IDLE_THRESHOLD_SECS,
                 settings.idle_threshold_secs.to_string(),
@@ -404,6 +426,16 @@ impl Storage {
                 KEY_IDLE_ROAM_ENABLED,
                 settings.idle_roam_enabled.to_string(),
             ),
+            (
+                KEY_ROAM_INTERVAL_MINS,
+                normalize_roam_interval_mins(settings.roam_interval_mins).to_string(),
+            ),
+            (
+                KEY_PET_PERSONALITY,
+                settings.pet_personality.as_setting().to_owned(),
+            ),
+            (KEY_SOUND_ENABLED, settings.sound_enabled.to_string()),
+            (KEY_SOUND_VOLUME, settings.sound_volume.min(100).to_string()),
             (KEY_CODING_APPS, settings.coding_apps.join(",")),
             (KEY_DISTRACTION_APPS, settings.distraction_apps.join(",")),
         ];
@@ -1121,6 +1153,10 @@ mod tests {
             pomodoro_long_break_secs: 20 * 60,
             hide_in_fullscreen: false,
             idle_roam_enabled: false,
+            roam_interval_mins: 60,
+            pet_personality: PetPersonality::Serious,
+            sound_enabled: false,
+            sound_volume: 80,
             coding_apps: vec!["Code.exe".to_owned(), "zed.exe".to_owned()],
             distraction_apps: vec!["discord.exe".to_owned()],
         };
@@ -1476,5 +1512,38 @@ mod tests {
             )
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn audio_personality_and_roam_settings_persist_with_safe_fallbacks() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        let defaults = storage.load_app_settings().unwrap();
+        assert!(defaults.sound_enabled);
+        assert_eq!(defaults.sound_volume, 45);
+        assert_eq!(defaults.roam_interval_mins, 30);
+        assert_eq!(defaults.pet_personality, PetPersonality::Balanced);
+
+        let updated = AppSettings {
+            sound_enabled: false,
+            sound_volume: 75,
+            roam_interval_mins: 20,
+            pet_personality: PetPersonality::Playful,
+            ..defaults
+        };
+        storage.save_app_settings(&updated).unwrap();
+        let loaded = storage.load_app_settings().unwrap();
+        assert!(!loaded.sound_enabled);
+        assert_eq!(loaded.sound_volume, 75);
+        assert_eq!(loaded.roam_interval_mins, 20);
+        assert_eq!(loaded.pet_personality, PetPersonality::Playful);
+
+        // Corrupt values from older/manual edits fall back safely.
+        storage.set_setting(KEY_ROAM_INTERVAL_MINS, "17").unwrap();
+        storage.set_setting(KEY_PET_PERSONALITY, "chaotic").unwrap();
+        storage.set_setting(KEY_SOUND_VOLUME, "250").unwrap();
+        let safe = storage.load_app_settings().unwrap();
+        assert_eq!(safe.roam_interval_mins, 30);
+        assert_eq!(safe.pet_personality, PetPersonality::Balanced);
+        assert_eq!(safe.sound_volume, 100);
     }
 }

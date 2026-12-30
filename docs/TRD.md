@@ -42,7 +42,8 @@ Dexlet is engineered as a **3-crate Cargo workspace** written in pure Rust (2021
 | **Text Rasterizer (Overlay)** | `ab_glyph` | `0.2` | Pure-CPU glyph outlines for crisp anti-aliased mixed-case toast text using system Segoe UI (`%WINDIR%\Fonts\segoeui.ttf` / `segoeuib.ttf`); no GPU or font-shaping engine. |
 | **Popover UI** | `cpui`, `cpui-icons` | `0.4.0` | 100% CPU-rendered immediate-mode UI framework with native text shaping, selection, clipboard, IME, vector icons, per-pixel alpha layered windows, and spring widget motion. |
 | **Database** | `rusqlite` (`features = ["bundled"]`) | `0.32` | Embedded SQLite with zero external DLL dependencies. |
-| **Windows OS APIs** | `windows-sys` | `0.59` | Minimal per-crate feature sets for Win32 foreground tracking, idle input polling, cursor tracking, fullscreen detection, monitor enumeration/work areas, named pipes, and login autostart registry. |
+| **Audio (Overlay)** | `windows-sys` (`Win32_Media_Audio`) | `0.59` | Pure-Rust in-memory `24 kHz` 16-bit mono PCM WAV cues played via `PlaySoundW(SND_MEMORY | SND_ASYNC | SND_NODEFAULT)` (zero bundled MP3/WAV files, zero heavy audio crates like `rodio`/`cpal`). |
+| **Windows OS APIs** | `windows-sys` | `0.59` | Minimal per-crate feature sets for Win32 foreground tracking, idle input polling, cursor tracking, fullscreen detection, monitor enumeration/work areas, named pipes, audio playback, and login autostart registry. |
 | **Windows Resources** | `winresource` | `0.1` | Build-dependency embedding procedural multi-resolution `.ico` (`16×16`, `32×32`, `48×48`, `256×256`) and version metadata into both `.exe` binaries. |
 | **System Tray** | `tray-icon` | `0.19` | Native Windows system tray icon and context menu (procedural `32×32` RGBA icon). |
 | **Serialization & IPC** | `serde`, `serde_json` | `1.0` | Strongly typed IPC message framing (NDJSON) and settings serialization. |

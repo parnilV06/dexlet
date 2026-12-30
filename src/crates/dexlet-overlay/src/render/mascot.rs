@@ -4,7 +4,7 @@
 //! bevels, drop shadows, or bitmap sprites.
 
 use dexlet_core::palette::{AURORA_MINT, MIDNIGHT_ABYSS};
-use tiny_skia::{FillRule, LineCap, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{FillRule, LineCap, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 use crate::pet::PetMood;
 use crate::render::expressions;
@@ -15,6 +15,23 @@ pub const MASCOT_WIDTH: f32 = 56.0;
 /// Mascot outer body height in logical pixels.
 pub const MASCOT_HEIGHT: f32 = 52.0;
 
+/// Tiny peripheral-readable vector prop spawned by idle micro-expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MicroGlyph {
+    #[default]
+    None,
+    /// Curious floating `?` mark beside the antenna.
+    Question,
+    /// Joyful rising Aurora Mint sparkles.
+    Sparkles,
+    /// Playful tiny heart/diamond pop beside cheek.
+    Heart,
+    /// Rising eighth-note musical icons during mini-hum vibe.
+    MusicNotes,
+    /// Tiny floating `z` during sleepy nod.
+    SleepZ,
+}
+
 /// Parametric pose descriptor for the procedural mascot renderer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MascotPose {
@@ -24,24 +41,38 @@ pub struct MascotPose {
     pub blink_scale: f32,
     pub body_offset_y: f32,
     pub body_tilt_deg: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
     pub antenna_tilt_rad: f32,
     pub spark_scale: f32,
     pub yawning: bool,
     pub show_reminder_ring: bool,
     /// Progress (0..1) of an active reminder reaction animation.
     pub anim_t: f32,
+    /// Progress (0..1) of an active idle micro-action (drives glyph rise/fade).
+    pub micro_t: f32,
     /// Diagonal visor glint sweep progress (0..1, 0 = hidden).
     pub visor_glint: f32,
     /// One-eye playful wink during the idle micro-action.
     pub wink: bool,
+    /// Override eyes to happy `^ ^` arches during celebratory double-hop / vibe.
+    pub happy_eyes: bool,
+    /// Override eyes slightly wider during alert look-around.
+    pub wide_eyes: bool,
+    /// Override eyes half-lidded during sleepy nod.
+    pub droopy_eyes: bool,
     /// Shy cheek blush shimmer intensity (0..1).
     pub blush: f32,
     /// Alternating twin-antenna twinkle balance (-1..1).
     pub antenna_alt: f32,
-    /// Trailing spark dots intensity while gliding (0..1).
+    /// Trailing spark dots intensity while gliding or looping (0..1).
     pub roam_trail: f32,
     /// Glide direction (-1 left, 1 right).
     pub roam_dir: f32,
+    /// Optional floating glyph rendered beside the mascot during micro-actions.
+    pub micro_glyph: MicroGlyph,
+    /// Optional bottom clip line (logical Y) used by `PeekABoo` behind the taskbar.
+    pub clip_bottom_y: Option<f32>,
 }
 
 impl Default for MascotPose {
@@ -53,17 +84,25 @@ impl Default for MascotPose {
             blink_scale: 1.0,
             body_offset_y: 0.0,
             body_tilt_deg: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
             antenna_tilt_rad: 0.0,
             spark_scale: 1.0,
             yawning: false,
             show_reminder_ring: false,
             anim_t: 0.0,
+            micro_t: 0.0,
             visor_glint: 0.0,
             wink: false,
+            happy_eyes: false,
+            wide_eyes: false,
+            droopy_eyes: false,
             blush: 0.0,
             antenna_alt: 0.0,
             roam_trail: 0.0,
             roam_dir: 0.0,
+            micro_glyph: MicroGlyph::None,
+            clip_bottom_y: None,
         }
     }
 }
@@ -80,17 +119,55 @@ pub fn draw_mascot(
     let half_h = MASCOT_HEIGHT * 0.5;
     let anim_cy = cy + pose.body_offset_y;
 
-    let body_transform = if pose.body_tilt_deg.abs() > f32::EPSILON {
-        base_transform.pre_concat(Transform::from_rotate_at(pose.body_tilt_deg, cx, anim_cy))
-    } else {
-        base_transform
+    let mut local = Transform::identity();
+    let sx = pose.scale_x.clamp(0.75, 1.35);
+    let sy = pose.scale_y.clamp(0.75, 1.35);
+    if (sx - 1.0).abs() > f32::EPSILON || (sy - 1.0).abs() > f32::EPSILON {
+        // Anchor squash/stretch around bottom foot so Dexlet feels grounded.
+        let foot_y = anim_cy + half_h;
+        local = local
+            .post_translate(-cx, -foot_y)
+            .post_scale(sx, sy)
+            .post_translate(cx, foot_y);
+    }
+    if pose.body_tilt_deg.abs() > f32::EPSILON {
+        local = local.post_concat(Transform::from_rotate_at(pose.body_tilt_deg, cx, anim_cy));
+    }
+    let body_transform = base_transform.pre_concat(local);
+
+    // Optional bottom mask for Peek-a-Boo dipping cleanly behind the taskbar edge.
+    let clip_mask = pose.clip_bottom_y.and_then(|bottom_y| {
+        let mut mask = tiny_skia::Mask::new(pixmap.width(), pixmap.height())?;
+        let scale_y = base_transform.sy.max(0.01);
+        let clip_px_y = (bottom_y * scale_y).max(0.0);
+        if let Some(rect) = Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, clip_px_y) {
+            let path = PathBuilder::from_rect(rect);
+            mask.fill_path(&path, FillRule::Winding, false, Transform::identity());
+            Some(mask)
+        } else {
+            None
+        }
+    });
+    let mask_ref = clip_mask.as_ref();
+
+    let mut layer = match mask_ref {
+        Some(_) => Pixmap::new(pixmap.width(), pixmap.height()),
+        None => None,
     };
+    let target: &mut Pixmap = layer.as_mut().unwrap_or(pixmap);
+
+    // 0. Focus/DeepFlow headband arch behind the antennae and body so the
+    //    crown curves cleanly above the head without cutting across the forehead
+    //    or diamond spark tips.
+    if matches!(pose.mood, PetMood::PomodoroFocus | PetMood::DeepFlow) {
+        expressions::draw_headband(target, cx, anim_cy, half_w, half_h, body_transform);
+    }
 
     // 1. Twin diamond spark antennae behind the upper shoulders.
-    let left_spark = pose.spark_scale * (1.0 + pose.antenna_alt * 0.35).max(0.3);
-    let right_spark = pose.spark_scale * (1.0 - pose.antenna_alt * 0.35).max(0.3);
+    let left_spark = pose.spark_scale * (1.0 + pose.antenna_alt * 0.40).max(0.35);
+    let right_spark = pose.spark_scale * (1.0 - pose.antenna_alt * 0.40).max(0.35);
     draw_antenna(
-        pixmap,
+        target,
         cx - 12.0,
         anim_cy - half_h + 1.5,
         -pose.antenna_tilt_rad,
@@ -98,7 +175,7 @@ pub fn draw_mascot(
         body_transform,
     );
     draw_antenna(
-        pixmap,
+        target,
         cx + 12.0,
         anim_cy - half_h + 1.5,
         pose.antenna_tilt_rad,
@@ -109,7 +186,7 @@ pub fn draw_mascot(
     // 2. Outer flat-topped, flat-bottomed rounded hexagon body (#2AEAB9).
     if let Some(body_path) = build_rounded_hexagon(cx, anim_cy, half_w, half_h, 6.0) {
         let paint = solid_paint(AURORA_MINT);
-        pixmap.fill_path(&body_path, &paint, FillRule::Winding, body_transform, None);
+        target.fill_path(&body_path, &paint, FillRule::Winding, body_transform, None);
     }
 
     // 3. Recessed chamfered inner visor (#061826).
@@ -118,14 +195,26 @@ pub fn draw_mascot(
     let visor_cy = anim_cy - 1.0;
     if let Some(visor_path) = build_rounded_hexagon(cx, visor_cy, visor_half_w, visor_half_h, 3.5) {
         let paint = solid_paint(MIDNIGHT_ABYSS);
-        pixmap.fill_path(&visor_path, &paint, FillRule::Winding, body_transform, None);
+        target.fill_path(&visor_path, &paint, FillRule::Winding, body_transform, None);
     }
 
     // 4. Mood-driven expression inside the visor.
-    expressions::draw_expression(pixmap, cx, visor_cy, pose, body_transform);
+    expressions::draw_expression(target, cx, visor_cy, pose, body_transform);
 
     // 5. Contextual flat 2D props around the mascot silhouette.
-    expressions::draw_props(pixmap, cx, anim_cy, half_w, half_h, pose, body_transform);
+    expressions::draw_props(target, cx, anim_cy, half_w, half_h, pose, body_transform);
+
+    if let (Some(src), Some(mask)) = (layer.as_ref(), mask_ref) {
+        let paint = tiny_skia::PixmapPaint::default();
+        pixmap.draw_pixmap(
+            0,
+            0,
+            src.as_ref(),
+            &paint,
+            Transform::identity(),
+            Some(mask),
+        );
+    }
 }
 
 fn draw_antenna(

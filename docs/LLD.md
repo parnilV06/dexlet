@@ -49,7 +49,8 @@ src/
     │       ├── hit_test.rs                 # AlphaHitMask (forgiving padding), mini-pill hit & local logical cursor
     │       ├── pet.rs                      # PetStateMachine (moods, blink, 8 micro-actions, reactions, priority)
     │       ├── toast.rs                    # ToastState queue (25 s dwell, hover pause, +5 min snooze, +N badge)
-    │       ├── roam.rs                     # RoamState autonomous Desktop Glide (30-60 min, 7.8 s lap, guards/cancel)
+    │       ├── roam.rs                     # RoamState signature tricks (Glide, PeekABoo, SkyLoop), cadence/personality scaling, guards/cancel
+    │       ├── sound.rs                    # Pure-Rust 24 kHz PCM WAV synth (8 cues) + heap-retained PlaySoundW async playback
     │       ├── tray.rs                     # Procedural 32x32 RGBA tray icon & menu actions
     │       └── render/
     │           ├── mod.rs                  # OverlayRenderer (dirty-flag pixmap -> softbuffer, mascot + pill + toast)
@@ -151,7 +152,8 @@ pub enum IpcMessage {
     OpenOnboarding { dx: f32, dy: f32, work_w: f32, work_h: f32 },
     SettingsUpdated,
     RemindersUpdated,
-    TriggerPreview { preview: PreviewKind }, // Water | Break | Glide
+    TriggerPreview { preview: PreviewKind }, // Water | Break | Glide | Peek | Loop
+    PlaySound { cue: SoundCue },             // TaskComplete | NoteAdded | Reminder* | Glide | FocusComplete | PetPlayful
     TogglePomodoro,
     PomodoroCommand { command: PomodoroCommand }, // Start | Pause | Resume | Skip | Reset | Toggle
     PomodoroSync { phase: PomodoroPhase, remaining_secs: u64, is_running: bool, completed_blocks: u32 },

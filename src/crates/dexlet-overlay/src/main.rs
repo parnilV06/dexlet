@@ -9,6 +9,7 @@ mod hotkey;
 mod pet;
 mod render;
 mod roam;
+mod sound;
 mod toast;
 mod tray;
 mod visibility;
@@ -24,7 +25,7 @@ use dexlet_core::ipc::UI_PIPE_NAME;
 use dexlet_core::{
     default_platform_tracker, send_ipc_message, AppSettings, DashboardTab, IpcMessage, IpcServer,
     PetReaction, PlatformTracker, PomodoroCommand, PomodoroEngine, PomodoroPhase, PreviewKind,
-    Reminder, ReminderKind, ReminderScheduler, Storage, ToggleHotkey, UsageTracker,
+    Reminder, ReminderKind, ReminderScheduler, SoundCue, Storage, ToggleHotkey, UsageTracker,
     DEFAULT_PIPE_NAME,
 };
 use winit::application::ApplicationHandler;
@@ -41,7 +42,8 @@ use crate::pet::{PetContext, PetStateMachine};
 use crate::render::pill::PillState;
 use crate::render::toast::{ToastVisual, TOAST_CANVAS_LOGICAL_H};
 use crate::render::{OverlayRenderer, MASCOT_ANCHOR_X, MASCOT_ANCHOR_Y};
-use crate::roam::{RoamCancel, RoamFrame, RoamGuards, RoamState};
+use crate::roam::{RoamCancel, RoamFrame, RoamGuards, RoamState, TrickKind};
+use crate::sound::{SoundEngine, SoundGuards};
 use crate::toast::{ToastAction, ToastItem, ToastState};
 use crate::tray::{OverlayTray, TrayAction};
 use crate::visibility::VisibilityState;
@@ -107,6 +109,7 @@ struct OverlayApp {
     ipc_server: Option<IpcServer>,
     tray: Option<OverlayTray>,
     pet: PetStateMachine,
+    sound: SoundEngine,
     pomodoro: PomodoroEngine,
     last_ui_pomodoro_sync: Option<(PomodoroPhase, u64, bool, u32)>,
     last_ui_sync_push: Instant,
@@ -144,6 +147,8 @@ impl OverlayApp {
     fn new(storage: Storage, proxy: EventLoopProxy<UserEvent>) -> Self {
         let now = Instant::now();
         let settings = storage.load_app_settings().unwrap_or_default();
+        let personality = settings.pet_personality;
+        let roam_interval_mins = settings.roam_interval_mins;
         let hotkey_preset = storage.load_toggle_hotkey().unwrap_or_default();
         let hotkey = start_hotkey_service(hotkey_preset, &proxy);
         let hotkey_registered = hotkey.registered();
@@ -170,7 +175,8 @@ impl OverlayApp {
             reminders: ReminderScheduler::new(),
             ipc_server,
             tray,
-            pet: PetStateMachine::new(now),
+            pet: PetStateMachine::with_personality(now, personality),
+            sound: SoundEngine::new(),
             pomodoro: PomodoroEngine::new(),
             last_ui_pomodoro_sync: None,
             last_ui_sync_push: Instant::now(),
@@ -197,7 +203,7 @@ impl OverlayApp {
             onboarding_opened: false,
             toast: ToastState::new(now),
             toast_canvas_active: false,
-            roam: RoamState::new(now),
+            roam: RoamState::with_config(now, roam_interval_mins, personality),
             roam_home: None,
             roam_frame: None,
             break_nudge_mins,
@@ -213,6 +219,24 @@ impl OverlayApp {
             .map(|p| (p.anchor_x, p.anchor_y))
     }
 
+    fn sound_guards(&self) -> SoundGuards {
+        SoundGuards {
+            enabled: self.settings.sound_enabled,
+            volume: self.settings.sound_volume,
+            asleep: self.pet.is_manual_sleep() || self.pet_ctx.is_deep_sleep,
+            manual_hidden: self.visibility.manual_hidden(),
+            fullscreen_suppressed: self.visibility.fullscreen_detected()
+                && !self.visibility.summoned_over_fullscreen(),
+            focus_active: self.pomodoro.phase() == PomodoroPhase::Focus,
+            personality: self.settings.pet_personality,
+        }
+    }
+
+    fn play_sound(&mut self, cue: SoundCue, now: Instant) {
+        let guards = self.sound_guards();
+        self.sound.play(cue, &guards, now);
+    }
+
     fn enqueue_reminder_toast(&mut self, reminder: &Reminder, now: Instant) {
         self.pet.wake();
         let item = ToastItem {
@@ -222,13 +246,25 @@ impl OverlayApp {
         };
         self.toast.enqueue(item, now);
         self.pet.trigger_reminder_mood(reminder.kind, now);
+        let cue = match reminder.kind {
+            ReminderKind::Water => SoundCue::ReminderWater,
+            ReminderKind::Break => SoundCue::ReminderBreak,
+            ReminderKind::General => SoundCue::ReminderGeneral,
+        };
+        self.play_sound(cue, now);
     }
 
     fn handle_toast_action(&mut self, action: ToastAction, now: Instant) {
         if self.toast.apply(action, now).is_some() {
             match action {
-                ToastAction::Done => self.pet.trigger_reaction(PetReaction::TaskComplete, now),
-                ToastAction::Snooze => self.pet.trigger_pet_clicked(now),
+                ToastAction::Done => {
+                    self.pet.trigger_reaction(PetReaction::TaskComplete, now);
+                    self.play_sound(SoundCue::TaskComplete, now);
+                }
+                ToastAction::Snooze => {
+                    self.pet.trigger_pet_clicked(now);
+                    self.play_sound(SoundCue::PetPlayful, now);
+                }
                 ToastAction::Dismiss => {}
             }
         }
@@ -246,6 +282,12 @@ impl OverlayApp {
                     now,
                 );
                 self.pet.trigger_reminder_mood(ReminderKind::Water, now);
+                self.sound.play_preview(
+                    SoundCue::ReminderWater,
+                    self.settings.sound_enabled,
+                    self.settings.sound_volume,
+                    now,
+                );
             }
             PreviewKind::Break => {
                 self.toast.enqueue(
@@ -257,22 +299,36 @@ impl OverlayApp {
                     now,
                 );
                 self.pet.trigger_reminder_mood(ReminderKind::Break, now);
+                self.sound.play_preview(
+                    SoundCue::ReminderBreak,
+                    self.settings.sound_enabled,
+                    self.settings.sound_volume,
+                    now,
+                );
             }
-            PreviewKind::Glide => self.preview_glide(now),
+            PreviewKind::Glide => self.preview_trick(TrickKind::Glide, now),
+            PreviewKind::Peek => self.preview_trick(TrickKind::PeekABoo, now),
+            PreviewKind::Loop => self.preview_trick(TrickKind::SkyLoop, now),
         }
     }
 
-    fn preview_glide(&mut self, now: Instant) {
+    fn preview_trick(&mut self, kind: TrickKind, now: Instant) {
+        // Explicit user-triggered trick preview cleanly closes the popover and
+        // any active toast first so tick_roam never cancels it immediately.
+        if self.popover_open_tab.is_some() {
+            self.close_popover();
+        }
+        if self.toast.is_active() {
+            let _ = self.toast.apply(ToastAction::Dismiss, now);
+            self.sync_toast_canvas(self.visibility.is_visible());
+        }
         if self.roam.is_active() {
-            return;
+            self.cancel_roam(now, RoamCancel::SnapHome);
         }
         let Some((home, win, area)) = self.current_roam_env() else {
             return;
         };
         let mut guards = self.roam_guards();
-        // Preview is an explicit user action from Settings: ignore the idle
-        // interval, popover-open guard, and Focus guard, but never glide while
-        // hidden or in Calm mode.
         guards.awake = true;
         guards.popover_open = false;
         guards.roam_enabled = true;
@@ -282,8 +338,17 @@ impl OverlayApp {
         if !guards.can_start() {
             return;
         }
-        if self.roam.trigger_now(now, home, win, area, &guards) {
+        if self
+            .roam
+            .trigger_kind_now(kind, now, home, win, area, &guards)
+        {
             self.roam_home = Some(home);
+            self.sound.play_preview(
+                SoundCue::Glide,
+                self.settings.sound_enabled,
+                self.settings.sound_volume,
+                now,
+            );
             if let Some(frame) = self.roam.tick(now, home, win, area, &guards) {
                 self.apply_roam_frame(frame);
             }
@@ -410,7 +475,10 @@ impl OverlayApp {
         };
         self.roam_home = Some(home);
         match self.roam.tick(now, home, win, area, &guards) {
-            Some(frame) => self.apply_roam_frame(frame),
+            Some(frame) => {
+                self.play_sound(SoundCue::Glide, now);
+                self.apply_roam_frame(frame);
+            }
             None => self.roam_home = None,
         }
     }
@@ -895,6 +963,7 @@ impl OverlayApp {
                 if let Ok(Some(ev)) = self.pomodoro.skip_phase(now, &self.storage, &self.settings) {
                     if ev.completed_phase == PomodoroPhase::Focus {
                         self.pet.trigger_reaction(PetReaction::TaskComplete, now);
+                        self.play_sound(SoundCue::FocusComplete, now);
                     }
                 }
             }
@@ -912,6 +981,7 @@ impl OverlayApp {
             if let Ok(Some(ev)) = self.pomodoro.tick(&self.storage, &self.settings) {
                 if ev.completed_phase == PomodoroPhase::Focus {
                     self.pet.trigger_reaction(PetReaction::TaskComplete, now);
+                    self.play_sound(SoundCue::FocusComplete, now);
                 }
             }
         }
@@ -931,6 +1001,12 @@ impl OverlayApp {
             match msg {
                 IpcMessage::TriggerReaction { reaction } => {
                     self.pet.trigger_reaction(reaction, now);
+                    if reaction == PetReaction::TaskComplete {
+                        self.play_sound(SoundCue::TaskComplete, now);
+                    }
+                }
+                IpcMessage::PlaySound { cue } => {
+                    self.play_sound(cue, now);
                 }
                 IpcMessage::PomodoroCommand { command } => {
                     self.handle_pomodoro_command(command);
@@ -963,6 +1039,12 @@ impl OverlayApp {
 
         if settings_changed {
             if let Ok(settings) = self.storage.load_app_settings() {
+                self.pet.set_personality(settings.pet_personality, now);
+                self.roam.set_schedule_config(
+                    now,
+                    settings.roam_interval_mins,
+                    settings.pet_personality,
+                );
                 self.settings = settings;
                 self.last_ui_pomodoro_sync = None;
             }
@@ -1089,6 +1171,7 @@ impl OverlayApp {
                         now,
                     );
                     self.pet.trigger_reminder_mood(ReminderKind::Break, now);
+                    self.play_sound(SoundCue::ReminderBreak, now);
                 }
             } else {
                 // Reset the legacy streak timer while a Break reminder handles breaks.
@@ -1126,11 +1209,17 @@ impl OverlayApp {
             self.pet_ctx.roam_tilt_deg = frame.tilt_deg;
             self.pet_ctx.roam_trail = frame.trail;
             self.pet_ctx.roam_dir = frame.dir;
+            self.pet_ctx.roam_body_y = frame.body_offset_y;
+            self.pet_ctx.roam_happy = frame.happy_eyes;
+            self.pet_ctx.roam_clip_bottom_y = frame.clip_bottom_y;
         } else {
             self.pet_ctx.roam_active = false;
             self.pet_ctx.roam_tilt_deg = 0.0;
             self.pet_ctx.roam_trail = 0.0;
             self.pet_ctx.roam_dir = 0.0;
+            self.pet_ctx.roam_body_y = 0.0;
+            self.pet_ctx.roam_happy = false;
+            self.pet_ctx.roam_clip_bottom_y = None;
         }
         self.pet_ctx.cursor_delta = self
             .mascot_screen_center()
@@ -1223,6 +1312,7 @@ impl OverlayApp {
             }
             ReleaseOutcome::DoubleClick => {
                 self.pet.trigger_pet_clicked(now);
+                self.play_sound(SoundCue::PetPlayful, now);
                 self.update_pet_pose(now);
             }
             ReleaseOutcome::DragFinished { anchor } => {
