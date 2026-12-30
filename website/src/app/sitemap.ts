@@ -13,6 +13,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "weekly",
       priority: 1,
     },
+    {
+      url: absoluteUrl("/privacy/"),
+      lastModified: now,
+      changeFrequency: "yearly",
+      priority: 0.5,
+    },
     ...ALL_DOC_PAGES.map((page) => ({
       url: absoluteUrl(docHref(page.slug)),
       lastModified: now,
