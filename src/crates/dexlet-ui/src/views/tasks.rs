@@ -1,10 +1,9 @@
-//! Quick To-Do list view (`DashboardTab::Todos`).
+//! Tasks view: inline quick-add, sliding filter, borderless-feel list rows.
 
-use cpui::{IconName, Style, Ui};
+use cpui::{IconName, Ui};
 use dexlet_core::TodoItem;
 
-use crate::theme::SLATE;
-use crate::views::{card_style, page_header};
+use crate::views::{row_style, CONTENT_HEIGHT};
 
 /// Filter mode for the To-Do task list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,7 +24,7 @@ pub enum TaskAction {
     Delete(i64),
 }
 
-/// Render the To-Do list view, returning any mutation requested this frame.
+/// Render the Tasks view, returning any mutation requested this frame.
 pub fn show_tasks(
     ui: &mut Ui<'_>,
     items: &[TodoItem],
@@ -34,95 +33,90 @@ pub fn show_tasks(
 ) -> Option<TaskAction> {
     let mut action = None;
 
-    ui.column().fill().p(24).gap(18).children(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                page_header(
-                    ui,
-                    "Tasks",
-                    "Checking off a task triggers Dexlet's celebration",
-                );
-                ui.segmented(filter)
-                    .aria_label("Task filter")
-                    .children(|group| {
-                        group.item(TaskFilter::All, "All");
-                        group.item(TaskFilter::Active, "Active");
-                        group.item(TaskFilter::Done, "Done");
-                    });
+    ui.column()
+        .w_fill()
+        .h(CONTENT_HEIGHT)
+        .gap(10)
+        .children(|ui| {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                if ui
+                    .text_input(input)
+                    .placeholder("Add a task...")
+                    .max_length(120)
+                    .w_fill()
+                    .submitted()
+                {
+                    action = Some(TaskAction::Add);
+                }
+                if ui
+                    .button("Add task")
+                    .primary()
+                    .icon_only()
+                    .icon(IconName::Plus)
+                    .disabled(input.trim().is_empty())
+                    .tooltip("Add task")
+                    .clicked()
+                {
+                    action = Some(TaskAction::Add);
+                }
             });
 
-        // Inline add bar with Enter-to-add.
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            if ui
-                .text_input(input)
-                .placeholder("New task...")
-                .max_length(120)
-                .w_fill()
-                .submitted()
-            {
-                action = Some(TaskAction::Add);
-            }
-            if ui
-                .button("Add")
-                .primary()
-                .icon(IconName::Plus)
-                .disabled(input.trim().is_empty())
-                .clicked()
-            {
-                action = Some(TaskAction::Add);
-            }
-        });
+            ui.segmented(filter)
+                .small()
+                .aria_label("Task filter")
+                .children(|group| {
+                    group.item(TaskFilter::All, "All");
+                    group.item(TaskFilter::Active, "Active");
+                    group.item(TaskFilter::Done, "Done");
+                });
 
-        // Filtered task rows.
-        let filtered: Vec<&TodoItem> = items
-            .iter()
-            .filter(|t| match *filter {
-                TaskFilter::All => true,
-                TaskFilter::Active => !t.completed,
-                TaskFilter::Done => t.completed,
-            })
-            .collect();
+            let filtered: Vec<&TodoItem> = items
+                .iter()
+                .filter(|t| match *filter {
+                    TaskFilter::All => true,
+                    TaskFilter::Active => !t.completed,
+                    TaskFilter::Done => t.completed,
+                })
+                .collect();
 
-        ui.container(card_style().h_fill()).children(|ui| {
             if filtered.is_empty() {
-                ui.empty("No tasks here")
-                    .icon(IconName::Checklist)
-                    .description("Add a task above and press Enter to keep it on your radar.");
+                ui.column()
+                    .w_fill()
+                    .fill()
+                    .gap(6)
+                    .items_center()
+                    .justify_center()
+                    .children(|ui| {
+                        ui.icon(IconName::Checklist)
+                            .size(26)
+                            .text_color(crate::theme::MUTED_SLATE);
+                        ui.text(match *filter {
+                            TaskFilter::All => "Nothing on your list yet",
+                            TaskFilter::Active => "All caught up",
+                            TaskFilter::Done => "No finished tasks yet",
+                        })
+                        .muted();
+                    });
             } else {
-                ui.scroll().fill().gap(8).pr(4).children(|ui| {
+                ui.scroll().w_fill().fill().gap(6).pr(2).children(|ui| {
                     for item in filtered {
                         let id = item.id;
                         ui.key(id, |ui| {
-                            let row_style = Style::row()
-                                .w_fill()
-                                .px(12)
-                                .py(8)
-                                .gap(10)
-                                .items_center()
-                                .justify_between()
-                                .bg(SLATE)
-                                .rounded(8);
-                            ui.container(row_style).children(|ui| {
-                                ui.row().w_fill().gap(10).items_center().children(|ui| {
-                                    let mut checked = item.completed;
-                                    if ui
-                                        .checkbox(&mut checked, "")
-                                        .aria_label(&item.title)
-                                        .changed()
-                                    {
-                                        action = Some(TaskAction::Toggle(id));
-                                    }
-                                    if item.completed {
-                                        ui.text(&item.title).truncate().muted();
-                                        ui.badge("Done").primary();
-                                    } else {
-                                        ui.text(&item.title).truncate();
-                                    }
-                                });
-                                ui.row().gap(2).items_center().children(|ui| {
+                            ui.container(row_style()).children(|ui| {
+                                let mut checked = item.completed;
+                                if ui
+                                    .checkbox(&mut checked, "")
+                                    .aria_label(&item.title)
+                                    .changed()
+                                {
+                                    action = Some(TaskAction::Toggle(id));
+                                }
+                                if item.completed {
+                                    ui.text(&item.title).truncate().w_fill().muted();
+                                } else {
+                                    ui.text(&item.title).truncate().w_fill();
+                                }
+                                ui.row().gap(0).items_center().children(|ui| {
                                     if ui
                                         .button("Move up")
                                         .ghost()
@@ -163,7 +157,6 @@ pub fn show_tasks(
                 });
             }
         });
-    });
 
     action
 }

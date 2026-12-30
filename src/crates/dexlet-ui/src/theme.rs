@@ -1,7 +1,8 @@
-//! Locked Aurora theme mapped onto `cpui::Theme`, plus formatting & filter helpers.
+//! "Quiet Dark Glass" Aurora theme mapped onto `cpui::Theme`, plus formatting
+//! helpers shared by the popover views.
 
 use cpui::{Color, Theme};
-use dexlet_core::palette::{AURORA_MINT, ICE_MINT_MIST, MIDNIGHT_ABYSS, OCEANIC_SLATE};
+use dexlet_core::palette::{AURORA_MINT, MIDNIGHT_ABYSS};
 use dexlet_core::PomodoroSessionRecord;
 
 /// Convert a locked `[r, g, b, a]` palette token to `cpui::Color`.
@@ -14,45 +15,57 @@ pub const fn rgba_color(c: [u8; 4]) -> Color {
     }
 }
 
-/// Midnight Abyss (`#061826`) primary canvas.
+/// Midnight Abyss (`#061826`) core token.
 pub const MIDNIGHT: Color = rgba_color(MIDNIGHT_ABYSS);
 
-/// Deep elevated card/sidebar surface (`#0C2131`) paired with Oceanic Slate (`#173247`).
-pub const SURFACE_ELEVATED: Color = Color::hex(0x0C2131);
+/// Deep translucent glass panel fill (`#08131E` at 90 %).
+pub const GLASS: Color = Color::hex(0x08131E).alpha(0.90);
 
-/// Oceanic Slate (`#173247`) raised controls & sidebar fill.
-pub const SLATE: Color = rgba_color(OCEANIC_SLATE);
+/// Lighter top layer inside the glass panel for subtle depth.
+pub const GLASS_SOFT: Color = Color::hex(0x0E2130).alpha(0.55);
 
-/// Aurora Mint (`#2AEAB9`) primary accent.
+/// Single hairline specular rim (`#CBEFEB` at 10 %).
+pub const RIM: Color = Color::hex(0xCBEFEB).alpha(0.10);
+
+/// Soft tonal row fill on glass.
+pub const ROW_TINT: Color = Color::hex(0xFFFFFF).alpha(0.045);
+
+/// Aurora Mint (`#2AEAB9`) — reserved for progress, primary CTA, checks, pet.
 pub const MINT: Color = rgba_color(AURORA_MINT);
 
-/// Ice Mint Mist (`#CBEFEB`) primary text.
-pub const MIST: Color = rgba_color(ICE_MINT_MIST);
+/// Primary off-white / ice-mint text (`#E6F4F1`).
+pub const MIST: Color = Color::hex(0xE6F4F1);
 
-/// Soft desaturated slate-teal secondary text.
-pub const MUTED_TEXT: Color = Color::hex(0x89ABA8);
+/// Calm desaturated slate for secondary labels (`#8EA3B0`).
+pub const SLATE_TEXT: Color = Color::hex(0x8EA3B0);
 
-/// Subtle hairline border color.
-pub const HAIRLINE: Color = MINT.alpha(0.14);
+/// Muted slate for disabled text and inactive tracks (`#5F7483`).
+pub const MUTED_SLATE: Color = Color::hex(0x5F7483);
 
-/// Build Dexlet's locked Aurora dark [`Theme`] for `cpui`.
+/// Progress track behind arcs and bars.
+pub const TRACK: Color = Color::hex(0xFFFFFF).alpha(0.08);
+
+/// Danger accent used only for destructive hover.
+pub const DANGER: Color = Color::hex(0xEF6464);
+
+/// Build Dexlet's quiet dark glass [`Theme`] for `cpui`.
 pub fn aurora_theme() -> Theme {
     Theme {
-        background: MIDNIGHT,
+        background: Color::hex(0x08131E),
         foreground: MIST,
-        surface: SURFACE_ELEVATED,
-        muted: SLATE,
-        muted_foreground: MUTED_TEXT,
-        border: HAIRLINE,
-        border_strong: MINT.alpha(0.35),
+        surface: Color::hex(0x102838).alpha(0.92),
+        muted: Color::hex(0xFFFFFF).alpha(0.05),
+        muted_foreground: SLATE_TEXT,
+        border: Color::hex(0xFFFFFF).alpha(0.09),
+        border_strong: MINT.alpha(0.42),
         accent: MINT,
         accent_hover: Color::hex(0x52F0C8),
         accent_active: Color::hex(0x1EC89E),
         accent_foreground: MIDNIGHT,
-        switch_thumb_off: MIST,
-        secondary: SLATE,
+        switch_thumb_off: Color::hex(0xC3D5DC),
+        secondary: Color::hex(0xFFFFFF).alpha(0.07),
         secondary_foreground: MIST,
-        danger: Color::hex(0xEF6464),
+        danger: DANGER,
         danger_hover: Color::hex(0xF48181),
         danger_active: Color::hex(0xD94B4B),
         danger_foreground: MIDNIGHT,
@@ -60,23 +73,23 @@ pub fn aurora_theme() -> Theme {
         success_foreground: MIDNIGHT,
         warning: Color::hex(0xE8C266),
         warning_foreground: MIDNIGHT,
-        ring: MINT.alpha(0.38),
-        shadow: Color::hex(0x000000).alpha(0.38),
-        scrim: MIDNIGHT.alpha(0.70),
-        tooltip: SLATE,
+        ring: MINT.alpha(0.35),
+        shadow: Color::hex(0x000000).alpha(0.45),
+        scrim: Color::hex(0x040B12).alpha(0.70),
+        tooltip: Color::hex(0x102838),
         tooltip_foreground: MIST,
-        selection: MINT.alpha(0.28),
-        font_size: 14.0,
-        font_size_sm: 12.0,
-        font_size_heading: 17.0,
-        font_size_title: 22.0,
-        radius_sm: 6.0,
-        radius: 8.0,
-        radius_lg: 12.0,
+        selection: MINT.alpha(0.26),
+        font_size: 13.5,
+        font_size_sm: 11.5,
+        font_size_heading: 15.0,
+        font_size_title: 18.0,
+        radius_sm: 8.0,
+        radius: 10.0,
+        radius_lg: 14.0,
         control_height_sm: 28.0,
         control_height: 34.0,
-        control_height_lg: 40.0,
-        row_height: 34.0,
+        control_height_lg: 38.0,
+        row_height: 32.0,
         spacing: 8.0,
         ..Theme::dark()
     }
@@ -125,14 +138,30 @@ pub fn format_percentage(part: u64, total: u64) -> String {
     format!("{pct}%")
 }
 
-/// Filter out noisy aborted micro-runs (`!completed && actual_secs < 10`) from
-/// the Focus Timer's Recent Sessions UI list without altering database rows.
+/// Count words in free-form note text (runs of non-whitespace characters).
+pub fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// Filter out noisy micro-runs (`actual_secs < 10`) from the Focus Timer's
+/// Recent Sessions UI list, whether completed or aborted, without altering
+/// database rows.
 pub fn filter_recent_sessions(records: &[PomodoroSessionRecord]) -> Vec<PomodoroSessionRecord> {
     records
         .iter()
-        .filter(|r| r.completed || r.actual_secs >= 10)
+        .filter(|r| r.actual_secs >= 10)
         .cloned()
         .collect()
+}
+
+/// Friendly phase label for session rows.
+pub fn phase_label(phase: &str) -> &str {
+    match phase {
+        "focus" => "Focus",
+        "short_break" => "Short Break",
+        "long_break" => "Long Break",
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -162,10 +191,12 @@ mod tests {
         assert_eq!(format_percentage(1, 3), "33%");
         assert_eq!(format_percentage(2, 3), "67%");
         assert_eq!(format_percentage(150, 100), "100%");
+        assert_eq!(count_words("  hello   dexlet world "), 3);
+        assert_eq!(count_words(""), 0);
     }
 
     #[test]
-    fn filter_recent_sessions_hides_aborted_micro_runs() {
+    fn filter_recent_sessions_hides_all_micro_runs_under_ten_seconds() {
         let rec = |id: i64, completed: bool, actual_secs: u64| PomodoroSessionRecord {
             id,
             phase: "focus".to_owned(),
@@ -180,10 +211,13 @@ mod tests {
             rec(1, false, 0),   // filtered
             rec(2, false, 9),   // filtered
             rec(3, false, 10),  // kept (>= 10s)
-            rec(4, true, 5),    // kept (completed)
+            rec(4, true, 5),    // filtered (completed but under 10s)
             rec(5, true, 1500), // kept
         ];
         let out = filter_recent_sessions(&input);
-        assert_eq!(out.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 4, 5]);
+        assert_eq!(out.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 5]);
+        assert_eq!(phase_label("focus"), "Focus");
+        assert_eq!(phase_label("short_break"), "Short Break");
+        assert_eq!(phase_label("long_break"), "Long Break");
     }
 }

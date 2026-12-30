@@ -196,11 +196,29 @@ impl UsageTracker {
 }
 
 /// Returns `true` if `exe_name` matches any configured developer tool
-/// (case-insensitive).
+/// (case-insensitive). Names are compared without the `.exe` suffix and with
+/// separators removed, so `Antigravity IDE.exe`, `antigravity.exe`, and
+/// `AntigravityIDE` all match each other.
 pub fn is_coding_executable(exe_name: &str, coding_apps: &[String]) -> bool {
-    coding_apps
-        .iter()
-        .any(|candidate| candidate.eq_ignore_ascii_case(exe_name))
+    let target = normalize_executable_key(exe_name);
+    if target.is_empty() {
+        return false;
+    }
+    coding_apps.iter().any(|candidate| {
+        let key = normalize_executable_key(candidate);
+        !key.is_empty() && key == target
+    })
+}
+
+/// Normalize an executable name for tolerant matching: lowercase, drop `.exe`,
+/// and strip spaces, hyphens, underscores, and dots.
+pub fn normalize_executable_key(exe_name: &str) -> String {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    let trimmed = lower.strip_suffix(".exe").unwrap_or(&lower);
+    trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
 }
 
 /// Returns `true` if `exe_name` is one of Dexlet's own executables
@@ -209,6 +227,23 @@ pub fn is_excluded_self_executable(exe_name: &str) -> bool {
     EXCLUDED_SELF_EXES
         .iter()
         .any(|excluded| excluded.eq_ignore_ascii_case(exe_name))
+}
+
+/// Returns `true` if a persisted usage row belongs to Dexlet itself, by
+/// executable filename or by display name (`dexlet overlay`, `dexlet ui`).
+pub fn is_excluded_self_identity(exe_name: &str, display_name: &str) -> bool {
+    if is_excluded_self_executable(exe_name.trim()) {
+        return true;
+    }
+    let exe_key = normalize_executable_key(exe_name);
+    if exe_key == "dexletoverlay" || exe_key == "dexletui" {
+        return true;
+    }
+    let display = display_name.trim().to_ascii_lowercase();
+    matches!(
+        display.as_str(),
+        "dexlet" | "dexlet overlay" | "dexlet ui" | "dexlet-overlay" | "dexlet-ui"
+    )
 }
 
 #[cfg(test)]
@@ -505,6 +540,35 @@ mod tests {
             )
             .unwrap();
         assert!(!browser.is_coding_app);
+    }
+
+    #[test]
+    fn antigravity_ide_variants_are_detected_as_coding_apps() {
+        let settings = AppSettings::default();
+        assert!(is_coding_executable(
+            "antigravity.exe",
+            &settings.coding_apps
+        ));
+        assert!(is_coding_executable(
+            "AntigravityIDE.exe",
+            &settings.coding_apps
+        ));
+        assert!(is_coding_executable(
+            "ANTIGRAVITY.exe",
+            &settings.coding_apps
+        ));
+        assert!(is_coding_executable(
+            "Antigravity IDE",
+            &settings.coding_apps
+        ));
+        assert!(is_coding_executable("code", &settings.coding_apps));
+        assert!(!is_coding_executable("chrome.exe", &settings.coding_apps));
+        assert!(!is_coding_executable("", &settings.coding_apps));
+
+        assert!(is_excluded_self_identity("dexlet-overlay.exe", ""));
+        assert!(is_excluded_self_identity("whatever.exe", "Dexlet Overlay"));
+        assert!(is_excluded_self_identity("any.exe", "DEXLET UI"));
+        assert!(!is_excluded_self_identity("Code.exe", "Visual Studio Code"));
     }
 
     #[test]

@@ -1,14 +1,14 @@
-//! Screen Time analytics view (`DashboardTab::ScreenTime`).
+//! Stats view: compact daily snapshot with ring gauge and slim app bars.
 
-use cpui::{IconName, Style, Ui};
+use cpui::{IconName, Ui};
 use dexlet_core::AppUsageSummary;
 
 use crate::theme::{
-    format_duration_hm, format_percentage, percentage_ratio, HAIRLINE, MINT, SURFACE_ELEVATED,
+    format_duration_hm, format_percentage, percentage_ratio, MINT, MUTED_SLATE, SLATE_TEXT,
 };
-use crate::views::card_style;
+use crate::views::{ring_gauge, section_label, slim_bar, CONTENT_HEIGHT};
 
-/// Selected aggregation range in the Screen Time view.
+/// Selected aggregation range in the Stats view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatsRange {
     #[default]
@@ -25,118 +25,122 @@ pub struct StatsData {
     pub entries: Vec<AppUsageSummary>,
 }
 
-/// Render the Screen Time view. Returns `true` if the user changed `range`.
+/// Render the Stats view. Returns `true` if the user changed `range`.
 pub fn show_stats(ui: &mut Ui<'_>, range: &mut StatsRange, data: &StatsData) -> bool {
     let mut range_changed = false;
 
-    ui.column().fill().p(24).gap(18).children(|ui| {
-        // Header with Today / 7 Days segmented toggle.
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                ui.column().gap(2).children(|ui| {
-                    ui.title("Screen Time");
-                    ui.text("Local-first activity breakdown (Dexlet windows excluded)")
-                        .text_sm()
-                        .muted();
+    ui.column()
+        .w_fill()
+        .h(CONTENT_HEIGHT)
+        .gap(10)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    section_label(ui, "Overview");
+                    range_changed = ui
+                        .segmented(range)
+                        .small()
+                        .aria_label("Date range")
+                        .children(|group| {
+                            group.item(StatsRange::Today, "Today");
+                            group.item(StatsRange::Last7Days, "7 days");
+                        });
                 });
-                range_changed = ui
-                    .segmented(range)
-                    .aria_label("Date range")
-                    .children(|group| {
-                        group.item(StatsRange::Today, "Today");
-                        group.item(StatsRange::Last7Days, "7 Days");
-                    });
-            });
 
-        // 3 balanced KPI cards.
-        let top_app = data
-            .entries
-            .first()
-            .map_or("None", |e| e.app_display_name.as_str());
-        let total_str = format_duration_hm(data.total_secs);
-        let focus_pct = format_percentage(data.coding_secs, data.total_secs);
+            // Snapshot: coding share ring + two quiet numeric tiles.
+            ui.row().w_fill().gap(14).items_center().children(|ui| {
+                let share =
+                    (percentage_ratio(data.coding_secs, data.total_secs) as f32).clamp(0.0, 1.0);
+                let share_label = format_percentage(data.coding_secs, data.total_secs);
+                ring_gauge(ui, 96.0, 7.5, share, &share_label, Some("Coding"));
 
-        ui.row().w_fill().gap(12).children(|ui| {
-            kpi_card(ui, "Total Active", &total_str, true);
-            kpi_card(ui, "Top App", top_app, false);
-            kpi_card(ui, "Coding Share", &focus_pct, true);
-        });
-
-        // Scrollable per-app breakdown.
-        if data.entries.is_empty() {
-            ui.container(card_style().h_fill()).children(|ui| {
-                ui.empty("No usage recorded yet")
-                    .icon(IconName::Clock)
-                    .description(
-                        "Keep Dexlet running while you work to track active screen time locally.",
+                ui.column().w_fill().gap(10).children(|ui| {
+                    stat_tile(
+                        ui,
+                        "Total active",
+                        &format_duration_hm(data.total_secs),
+                        MINT,
                     );
+                    let top_app = data
+                        .entries
+                        .first()
+                        .map_or("None yet", |e| e.app_display_name.as_str());
+                    stat_tile(ui, "Top app", top_app, crate::theme::MIST);
+                });
             });
-        } else {
-            ui.container(card_style().h_fill()).children(|ui| {
-                ui.row()
+
+            // Ranked app list with slim rounded percentage bars.
+            if data.entries.is_empty() {
+                ui.column()
                     .w_fill()
+                    .fill()
+                    .gap(6)
                     .items_center()
-                    .justify_between()
+                    .justify_center()
                     .children(|ui| {
-                        ui.heading("Top Applications");
-                        ui.text(format_args!("{} apps", data.entries.len()))
+                        ui.icon(IconName::Clock).size(26).text_color(MUTED_SLATE);
+                        ui.text("No activity recorded yet").muted();
+                        ui.text("Dexlet tracks while you work, privately.")
                             .text_sm()
                             .muted();
                     });
-
-                ui.scroll().fill().gap(14).pr(4).children(|ui| {
+            } else {
+                section_label(ui, "Top apps");
+                ui.scroll().w_fill().fill().gap(10).pr(4).children(|ui| {
                     for entry in &data.entries {
-                        let ratio = percentage_ratio(entry.total_secs, data.total_secs);
+                        let ratio = percentage_ratio(entry.total_secs, data.total_secs) as f32;
                         let dur = format_duration_hm(entry.total_secs);
                         let pct = format_percentage(entry.total_secs, data.total_secs);
 
                         ui.key(&entry.app_exe, |ui| {
-                            ui.column().w_fill().gap(6).children(|ui| {
+                            ui.column().w_fill().gap(5).children(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .items_center()
                                     .justify_between()
-                                    .gap(12)
+                                    .gap(10)
                                     .children(|ui| {
-                                        ui.text(&entry.app_display_name).font_medium().truncate();
-                                        ui.row().gap(10).items_center().children(|ui| {
-                                            ui.text(dur).text_sm().tabular_nums(true);
-                                            ui.text(pct).text_sm().muted().tabular_nums(true);
-                                        });
+                                        ui.text(&entry.app_display_name)
+                                            .font_medium()
+                                            .truncate()
+                                            .w_fill();
+                                        ui.text(dur).text_sm().tabular_nums(true);
+                                        ui.text(pct)
+                                            .text_sm()
+                                            .text_color(SLATE_TEXT)
+                                            .tabular_nums(true);
                                     });
-                                ui.progress(ratio);
+                                slim_bar(ui, ratio);
                             });
                         });
                     }
                 });
-            });
-        }
-    });
+            }
+        });
 
     range_changed
 }
 
-fn kpi_card(ui: &mut Ui<'_>, label: &str, value: &str, accent: bool) {
-    let style = Style::column()
-        .w_fill()
-        .p(16)
-        .gap(6)
-        .bg(SURFACE_ELEVATED)
-        .border(1, HAIRLINE)
-        .rounded(12);
-    ui.container(style).children(|ui| {
-        ui.text(label).text_sm().muted();
-        let text = ui
-            .text(value)
-            .text_size(22)
-            .font_bold()
+fn stat_tile(ui: &mut Ui<'_>, label: &str, value: &str, value_color: cpui::Color) {
+    ui.container(
+        cpui::Style::column()
+            .w_fill()
+            .px(12)
+            .py(9)
+            .gap(3)
+            .rounded(12)
+            .bg(crate::theme::ROW_TINT),
+    )
+    .children(|ui| {
+        ui.text(label).text_sm().text_color(SLATE_TEXT);
+        ui.text(value)
+            .text_size(15)
+            .font_semibold()
             .truncate()
+            .text_color(value_color)
             .tabular_nums(true);
-        if accent {
-            text.text_color(MINT);
-        }
     });
 }

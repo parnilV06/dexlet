@@ -1,29 +1,26 @@
-//! Resident `dexlet-overlay` process (Phase 3 — Chunk 3.2).
-//!
-//! Integrates the frameless transparent mascot overlay, live background engines,
-//! 6-segment radial action wheel, first-run onboarding prompt card, and native
-//! system tray icon.
+//! Resident `dexlet-overlay` process: frameless transparent mascot, live status
+//! mini-pill, pet-attached glass popover launcher, and native system tray.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod drag;
 mod hit_test;
-mod onboarding;
 mod pet;
-mod radial_wheel;
 mod render;
 mod tray;
 mod window;
 
 use std::num::NonZeroU32;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
+use dexlet_core::ipc::UI_PIPE_NAME;
 use dexlet_core::{
     default_platform_tracker, send_ipc_message, AppSettings, DashboardTab, IpcMessage, IpcServer,
-    PetReaction, PlatformTracker, PomodoroEngine, PomodoroPhase, ReminderScheduler, Storage,
-    UsageTracker, DEFAULT_PIPE_NAME,
+    PetReaction, PlatformTracker, PomodoroCommand, PomodoroEngine, PomodoroPhase,
+    ReminderScheduler, Storage, UsageTracker, DEFAULT_PIPE_NAME,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
@@ -34,33 +31,37 @@ use winit::window::{Window, WindowId};
 
 use crate::drag::{DragController, ReleaseOutcome};
 use crate::hit_test::{is_inside_canvas_logical, screen_cursor_to_local_logical};
-use crate::onboarding::OnboardingState;
 use crate::pet::{PetContext, PetStateMachine};
-use crate::radial_wheel::{
-    RadialWheelState, WheelAction, WHEEL_CENTER_X, WHEEL_CENTER_Y, WHEEL_OUTER_RADIUS,
-};
+use crate::render::pill::PillState;
 use crate::render::{OverlayRenderer, MASCOT_ANCHOR_X, MASCOT_ANCHOR_Y};
-use crate::tray::{open_or_focus_dashboard, OverlayTray, TrayAction};
+use crate::tray::{OverlayTray, TrayAction};
+use crate::window::{
+    logical_work_offset, logical_work_size, popover_placement, work_area_for_point,
+    POPOVER_WINDOW_H, POPOVER_WINDOW_W,
+};
 
 const ENGINE_TICK_INTERVAL: Duration = Duration::from_secs(1);
 const REMINDER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
-const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const HITTEST_POLL_INSIDE: Duration = Duration::from_millis(30);
 const HITTEST_POLL_OUTSIDE: Duration = Duration::from_millis(100);
+
+/// Mascot footprint in logical overlay pixels used as the popover anchor.
+const MASCOT_FOOTPRINT_W: f64 = 56.0;
+const MASCOT_FOOTPRINT_H: f64 = 52.0;
 
 struct OverlayApp {
     storage: Storage,
     settings: AppSettings,
     platform: Box<dyn PlatformTracker>,
     usage_tracker: UsageTracker,
-    pomodoro: PomodoroEngine,
     reminders: ReminderScheduler,
     ipc_server: Option<IpcServer>,
     tray: Option<OverlayTray>,
     pet: PetStateMachine,
+    pomodoro: PomodoroEngine,
+    last_ui_pomodoro_sync: Option<(PomodoroPhase, u64, bool, u32)>,
+    last_ui_sync_push: Instant,
     drag: DragController,
-    wheel: RadialWheelState,
-    onboarding: OnboardingState,
     modifiers: ModifiersState,
     window: Option<Arc<Window>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
@@ -69,12 +70,13 @@ struct OverlayApp {
     last_cursor_local: (f64, f64),
     is_hidden_fullscreen: bool,
     next_engine_tick: Instant,
-    next_cursor_blink: Instant,
     next_hittest_poll: Instant,
     last_reminder_check: Instant,
     continuous_active_secs: u64,
     pet_ctx: PetContext,
-    synced_pomodoro_phase: Option<PomodoroPhase>,
+    popover_open_tab: Option<DashboardTab>,
+    needs_onboarding: bool,
+    onboarding_opened: bool,
 }
 
 impl OverlayApp {
@@ -89,14 +91,14 @@ impl OverlayApp {
             settings,
             platform: default_platform_tracker(),
             usage_tracker: UsageTracker::new(),
-            pomodoro: PomodoroEngine::new(),
             reminders: ReminderScheduler::new(),
             ipc_server,
             tray: OverlayTray::new(),
             pet: PetStateMachine::new(now),
+            pomodoro: PomodoroEngine::new(),
+            last_ui_pomodoro_sync: None,
+            last_ui_sync_push: Instant::now(),
             drag: DragController::new(),
-            wheel: RadialWheelState::default(),
-            onboarding: OnboardingState::new(needs_onboarding),
             modifiers: ModifiersState::empty(),
             window: None,
             surface: None,
@@ -105,12 +107,13 @@ impl OverlayApp {
             last_cursor_local: (0.0, 0.0),
             is_hidden_fullscreen: false,
             next_engine_tick: now + ENGINE_TICK_INTERVAL,
-            next_cursor_blink: now + CURSOR_BLINK_INTERVAL,
             next_hittest_poll: now,
             last_reminder_check: now,
             continuous_active_secs: 0,
             pet_ctx: PetContext::default(),
-            synced_pomodoro_phase: None,
+            popover_open_tab: None,
+            needs_onboarding,
+            onboarding_opened: false,
         }
     }
 
@@ -120,15 +123,6 @@ impl OverlayApp {
             .ok()
             .flatten()
             .map(|p| (p.anchor_x, p.anchor_y))
-    }
-
-    fn current_window_anchor(&self) -> (i32, i32) {
-        if let Some(window) = self.window.as_ref() {
-            if let Ok(outer) = window.outer_position() {
-                return (outer.x, outer.y);
-            }
-        }
-        (-1, -1)
     }
 
     fn render_frame(&mut self) {
@@ -164,19 +158,6 @@ impl OverlayApp {
         }
     }
 
-    fn sync_overlay_visuals(&mut self) {
-        let mut changed = false;
-        if let Some(renderer) = self.renderer.as_mut() {
-            changed |= renderer.set_wheel(self.wheel);
-            changed |= renderer.set_onboarding(self.onboarding.clone());
-        }
-        if changed {
-            if let Some(window) = self.window.as_ref() {
-                window.request_redraw();
-            }
-        }
-    }
-
     fn set_hittest(&mut self, is_hit: bool) {
         let Some(window) = self.window.as_ref() else {
             return;
@@ -190,15 +171,8 @@ impl OverlayApp {
         if self.drag.is_dragging() {
             return true;
         }
-        if self.onboarding.active && (20.0..=220.0).contains(&lx) && (44.0..=132.0).contains(&ly) {
+        if self.renderer.as_ref().is_some_and(|r| r.pill().hit(lx, ly)) {
             return true;
-        }
-        if self.wheel.is_open {
-            let dx = lx - f64::from(WHEEL_CENTER_X);
-            let dy = ly - f64::from(WHEEL_CENTER_Y);
-            if dx.hypot(dy) <= f64::from(WHEEL_OUTER_RADIUS) + 4.0 {
-                return true;
-            }
         }
         self.renderer
             .as_ref()
@@ -262,17 +236,10 @@ impl OverlayApp {
             self.last_cursor_local = (lx * scale, ly * scale);
             let is_hit = self.should_hit_logical(lx, ly, scale);
             self.set_hittest(is_hit);
-
-            if self.wheel.is_open && self.wheel.set_hovered(RadialWheelState::hit_test(lx, ly)) {
-                self.sync_overlay_visuals();
-            }
             HITTEST_POLL_INSIDE
         } else {
             if !self.drag.is_dragging() {
                 self.set_hittest(false);
-                if self.wheel.is_open && self.wheel.set_hovered(None) {
-                    self.sync_overlay_visuals();
-                }
             }
             if self.drag.is_dragging() {
                 HITTEST_POLL_INSIDE
@@ -320,71 +287,218 @@ impl OverlayApp {
         ))
     }
 
-    fn toggle_pomodoro(&mut self, now: Instant) {
-        match self.pomodoro.phase() {
-            PomodoroPhase::Idle => {
+    /// Compute the edge-aware popover anchor relative to the pet's monitor:
+    /// `(dx, dy, work_w, work_h)` in logical pixels.
+    fn compute_anchor(&self) -> Option<(i32, i32, i32, i32)> {
+        let window = self.window.as_ref()?;
+        let outer = window.outer_position().ok()?;
+        let scale = window.scale_factor();
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+
+        let cxf = f64::from(outer.x) + f64::from(MASCOT_ANCHOR_X) * s;
+        let cyf = f64::from(outer.y) + f64::from(MASCOT_ANCHOR_Y) * s;
+        let half_w = MASCOT_FOOTPRINT_W * 0.5 * s;
+        let half_h = MASCOT_FOOTPRINT_H * 0.5 * s;
+        let pet = (
+            (cxf - half_w).round() as i32,
+            (cyf - half_h).round() as i32,
+            (cxf + half_w).round() as i32,
+            (cyf + half_h).round() as i32,
+        );
+        let center = ((pet.0 + pet.2) / 2, (pet.1 + pet.3) / 2);
+        let area = work_area_for_point(center);
+        let pop_w = (f64::from(POPOVER_WINDOW_W) * s).round() as i32;
+        let pop_h = (f64::from(POPOVER_WINDOW_H) * s).round() as i32;
+        let placement = popover_placement(pet, pop_w, pop_h, area);
+        let (dx, dy) = logical_work_offset(placement, area, s);
+        let (ww, wh) = logical_work_size(area, s);
+        Some((dx, dy, ww, wh))
+    }
+
+    fn spawn_ui(args: &[&str]) -> bool {
+        let Ok(current_exe) = std::env::current_exe() else {
+            return false;
+        };
+        let Some(dir) = current_exe.parent() else {
+            return false;
+        };
+        let exe_name = if cfg!(windows) {
+            "dexlet-ui.exe"
+        } else {
+            "dexlet-ui"
+        };
+        let ui_path = dir.join(exe_name);
+        Command::new(ui_path).args(args).spawn().is_ok()
+    }
+
+    fn open_popover(&mut self, tab: DashboardTab) {
+        let Some((dx, dy, work_w, work_h)) = self.compute_anchor() else {
+            return;
+        };
+        let msg = IpcMessage::OpenPopover {
+            tab,
+            dx,
+            dy,
+            work_w,
+            work_h,
+        };
+        if send_ipc_message(UI_PIPE_NAME, &msg).is_ok() {
+            self.popover_open_tab = Some(tab);
+            self.push_pomodoro_sync(true);
+            return;
+        }
+        let slug = tab.slug();
+        let dxs = dx.to_string();
+        let dys = dy.to_string();
+        let wws = work_w.to_string();
+        let whs = work_h.to_string();
+        if Self::spawn_ui(&[
+            "--tab", slug, "--dx", &dxs, "--dy", &dys, "--work-w", &wws, "--work-h", &whs,
+        ]) {
+            self.popover_open_tab = Some(tab);
+            self.last_ui_pomodoro_sync = None;
+        }
+    }
+
+    fn open_onboarding(&mut self) {
+        let Some((dx, dy, work_w, work_h)) = self.compute_anchor() else {
+            return;
+        };
+        let msg = IpcMessage::OpenOnboarding {
+            dx,
+            dy,
+            work_w,
+            work_h,
+        };
+        if send_ipc_message(UI_PIPE_NAME, &msg).is_ok() {
+            return;
+        }
+        let dxs = dx.to_string();
+        let dys = dy.to_string();
+        let wws = work_w.to_string();
+        let whs = work_h.to_string();
+        let _ = Self::spawn_ui(&[
+            "--onboarding",
+            "--dx",
+            &dxs,
+            "--dy",
+            &dys,
+            "--work-w",
+            &wws,
+            "--work-h",
+            &whs,
+        ]);
+    }
+
+    fn close_popover(&mut self) {
+        let _ = send_ipc_message(UI_PIPE_NAME, &IpcMessage::ClosePopover);
+        self.popover_open_tab = None;
+    }
+
+    fn reanchor_popover(&mut self) {
+        let Some(tab) = self.popover_open_tab else {
+            return;
+        };
+        let Some((dx, dy, work_w, work_h)) = self.compute_anchor() else {
+            return;
+        };
+        let _ = send_ipc_message(
+            UI_PIPE_NAME,
+            &IpcMessage::OpenPopover {
+                tab,
+                dx,
+                dy,
+                work_w,
+                work_h,
+            },
+        );
+    }
+
+    fn pomodoro_snapshot(&self) -> (PomodoroPhase, u64, bool, u32) {
+        (
+            self.pomodoro.phase(),
+            self.pomodoro.remaining().as_secs(),
+            self.pomodoro.is_running(),
+            self.pomodoro.completed_focus_blocks(),
+        )
+    }
+
+    /// Push the timer snapshot to the popover, at most twice a second unless
+    /// `force` is set (used right after opening or after a command).
+    fn push_pomodoro_sync(&mut self, force: bool) {
+        if self.popover_open_tab.is_none() {
+            return;
+        }
+        let snapshot = self.pomodoro_snapshot();
+        let now = Instant::now();
+        let changed = self.last_ui_pomodoro_sync != Some(snapshot);
+        let due =
+            now.saturating_duration_since(self.last_ui_sync_push) >= Duration::from_millis(500);
+        if !force && !changed && !due {
+            return;
+        }
+        self.last_ui_pomodoro_sync = Some(snapshot);
+        self.last_ui_sync_push = now;
+        let (phase, remaining_secs, is_running, completed_blocks) = snapshot;
+        let _ = send_ipc_message(
+            UI_PIPE_NAME,
+            &IpcMessage::PomodoroSync {
+                phase,
+                remaining_secs,
+                is_running,
+                completed_blocks,
+            },
+        );
+    }
+
+    fn handle_pomodoro_command(&mut self, command: PomodoroCommand) {
+        let now = Instant::now();
+        let resolved = if command == PomodoroCommand::Toggle {
+            match self.pomodoro.phase() {
+                PomodoroPhase::Idle => PomodoroCommand::Start,
+                _ if self.pomodoro.is_running() => PomodoroCommand::Pause,
+                _ => PomodoroCommand::Resume,
+            }
+        } else {
+            command
+        };
+        match resolved {
+            PomodoroCommand::Start => {
                 let _ = self
                     .pomodoro
                     .start_focus(now, &self.storage, &self.settings);
             }
-            _ if self.pomodoro.is_running() => self.pomodoro.pause(now),
-            _ => self.pomodoro.resume(now),
+            PomodoroCommand::Pause => self.pomodoro.pause(now),
+            PomodoroCommand::Resume => self.pomodoro.resume(now),
+            PomodoroCommand::Skip => {
+                if let Ok(Some(ev)) = self.pomodoro.skip_phase(now, &self.storage, &self.settings) {
+                    if ev.completed_phase == PomodoroPhase::Focus {
+                        self.pet.trigger_reaction(PetReaction::TaskComplete, now);
+                    }
+                }
+            }
+            PomodoroCommand::Reset => {
+                let _ = self.pomodoro.reset(&self.storage);
+            }
+            PomodoroCommand::Toggle => {}
         }
-        self.synced_pomodoro_phase = Some(self.pomodoro.phase());
+        self.push_pomodoro_sync(true);
     }
 
-    fn commit_onboarding(&mut self, now: Instant) {
-        let name = self.onboarding.commit();
-        let (ax, ay) = self.current_window_anchor();
-        let _ = self.storage.upsert_pet_profile(&name, ax, ay);
-        self.pet.trigger_reaction(PetReaction::TaskComplete, now);
-        self.sync_overlay_visuals();
-        self.update_pet_pose(now);
-    }
-
-    fn handle_onboarding_key(&mut self, key: Key, now: Instant) {
-        match key {
-            Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Escape) => {
-                self.commit_onboarding(now);
-            }
-            Key::Named(NamedKey::Backspace) => {
-                if self.onboarding.backspace() {
-                    self.sync_overlay_visuals();
+    /// Advance the resident Focus timer and celebrate completed focus blocks.
+    fn tick_pomodoro(&mut self, now: Instant) {
+        if self.pomodoro.is_running() {
+            if let Ok(Some(ev)) = self.pomodoro.tick(&self.storage, &self.settings) {
+                if ev.completed_phase == PomodoroPhase::Focus {
+                    self.pet.trigger_reaction(PetReaction::TaskComplete, now);
                 }
             }
-            Key::Named(NamedKey::Space) => {
-                if self.onboarding.push_char(' ') {
-                    self.sync_overlay_visuals();
-                }
-            }
-            Key::Character(text) => {
-                if self.modifiers.control_key()
-                    || self.modifiers.alt_key()
-                    || self.modifiers.super_key()
-                {
-                    return;
-                }
-                let mut modified = false;
-                for ch in text.chars() {
-                    modified |= self.onboarding.push_char(ch);
-                }
-                if modified {
-                    self.sync_overlay_visuals();
-                }
-            }
-            _ => {}
         }
-    }
-
-    fn handle_wheel_action(&mut self, action: WheelAction, now: Instant) {
-        self.wheel.close();
-        self.sync_overlay_visuals();
-        if let Some(tab) = action.dashboard_tab() {
-            open_or_focus_dashboard(tab);
-        } else {
-            self.pet.toggle_manual_sleep();
-            self.update_pet_pose(now);
-        }
+        self.push_pomodoro_sync(false);
     }
 
     fn poll_ipc(&mut self, now: Instant) {
@@ -395,18 +509,41 @@ impl OverlayApp {
             }
         }
 
+        let mut settings_changed = false;
         for msg in messages {
             match msg {
                 IpcMessage::TriggerReaction { reaction } => {
                     self.pet.trigger_reaction(reaction, now);
                 }
-                IpcMessage::PomodoroSync { phase, .. } => {
-                    self.synced_pomodoro_phase = Some(phase);
+                IpcMessage::PomodoroCommand { command } => {
+                    self.handle_pomodoro_command(command);
                 }
                 IpcMessage::WakePet => {
                     self.pet.wake();
                 }
-                IpcMessage::FocusTab { .. } | IpcMessage::Ping => {}
+                IpcMessage::ClosePopover => {
+                    self.popover_open_tab = None;
+                }
+                IpcMessage::SettingsUpdated => {
+                    settings_changed = true;
+                }
+                IpcMessage::FocusTab { .. }
+                | IpcMessage::OpenPopover { .. }
+                | IpcMessage::OpenOnboarding { .. }
+                | IpcMessage::PomodoroSync { .. }
+                | IpcMessage::TogglePomodoro
+                | IpcMessage::Ping => {}
+            }
+        }
+
+        if settings_changed {
+            if let Ok(settings) = self.storage.load_app_settings() {
+                self.settings = settings;
+                self.last_ui_pomodoro_sync = None;
+            }
+            if let Ok(Some(profile)) = self.storage.get_pet_profile() {
+                let _ = profile;
+                self.needs_onboarding = false;
             }
         }
     }
@@ -418,12 +555,10 @@ impl OverlayApp {
         };
 
         match action {
-            TrayAction::OpenDashboard => open_or_focus_dashboard(DashboardTab::ScreenTime),
-            TrayAction::TogglePomodoro => self.toggle_pomodoro(now),
+            TrayAction::OpenDashboard => self.open_popover(DashboardTab::Pomodoro),
+            TrayAction::TogglePomodoro => self.handle_pomodoro_command(PomodoroCommand::Toggle),
             TrayAction::ToggleSleep => {
                 self.pet.toggle_manual_sleep();
-                self.wheel.close();
-                self.sync_overlay_visuals();
                 self.update_pet_pose(now);
             }
             TrayAction::ResetPosition => {
@@ -437,6 +572,7 @@ impl OverlayApp {
                     win.set_outer_position(PhysicalPosition::new(x, y));
                 }
                 let _ = self.storage.update_pet_anchor(x, y);
+                self.reanchor_popover();
             }
             TrayAction::Quit => {
                 self.shutdown();
@@ -478,8 +614,6 @@ impl OverlayApp {
             }
         }
 
-        let _ = self.pomodoro.tick(&self.storage, &self.settings);
-
         if now.saturating_duration_since(self.last_reminder_check) >= REMINDER_CHECK_INTERVAL {
             self.last_reminder_check = now;
             if let Ok(due) = self.reminders.evaluate_due(Local::now(), &self.storage) {
@@ -498,12 +632,26 @@ impl OverlayApp {
         }
     }
 
+    fn pill_state(&self) -> PillState {
+        let phase = self.pomodoro.phase();
+        let is_active = self.pomodoro.is_running()
+            && phase != PomodoroPhase::Idle
+            && self.popover_open_tab.is_none()
+            && !self.needs_onboarding;
+        PillState {
+            visible: is_active,
+            progress: self.pomodoro.progress(),
+            remaining_secs: self.pomodoro.remaining().as_secs(),
+            is_break: matches!(phase, PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak),
+        }
+    }
+
     fn update_pet_pose(&mut self, now: Instant) {
         if self.is_hidden_fullscreen {
             return;
         }
 
-        self.pet_ctx.pomodoro_phase = self.synced_pomodoro_phase.unwrap_or(self.pomodoro.phase());
+        self.pet_ctx.pomodoro_phase = self.pomodoro.phase();
         self.pet_ctx.completed_focus_blocks = self.pomodoro.completed_focus_blocks();
         self.pet_ctx.cursor_delta = self
             .mascot_screen_center()
@@ -511,8 +659,11 @@ impl OverlayApp {
             .map(|((cx, cy), (mx, my))| (mx as f32 - cx, my as f32 - cy));
 
         let pose = self.pet.tick(now, Local::now(), &self.pet_ctx);
+        let pill = self.pill_state();
         if let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.window.as_ref()) {
-            if renderer.set_pose(pose) {
+            let pose_changed = renderer.set_pose(pose);
+            let pill_changed = renderer.set_pill(pill);
+            if pose_changed || pill_changed {
                 window.request_redraw();
             }
         }
@@ -545,47 +696,53 @@ impl OverlayApp {
 
         let (lx, ly) = self.resolve_local_logical_cursor();
         let now = Instant::now();
-        let area = window::primary_work_area();
+        let pet_rect = self
+            .mascot_screen_center()
+            .map(|(cx, cy)| (cx as i32, cy as i32))
+            .unwrap_or((window_pos.0 + 120, window_pos.1 + 188));
+        let area = work_area_for_point(pet_rect);
+
         match self.drag.on_release(now, window_pos, win_w, win_h, area) {
             ReleaseOutcome::None => {}
             ReleaseOutcome::Click => {
-                if self.onboarding.active {
-                    return;
-                }
-                if self.wheel.is_open {
-                    if let Some(action) = RadialWheelState::hit_test(lx, ly) {
-                        self.handle_wheel_action(action, now);
-                    } else {
-                        self.wheel.close();
-                        self.sync_overlay_visuals();
-                    }
+                if self.needs_onboarding {
+                    self.onboarding_opened = true;
+                    self.open_onboarding();
+                } else if self.popover_open_tab.is_some() {
+                    self.close_popover();
                 } else {
-                    self.wheel.toggle();
-                    self.sync_overlay_visuals();
+                    let _ = (lx, ly);
+                    self.open_popover(DashboardTab::Pomodoro);
                 }
             }
             ReleaseOutcome::DoubleClick => {
-                self.wheel.close();
-                self.sync_overlay_visuals();
                 self.pet.trigger_pet_clicked(now);
                 self.update_pet_pose(now);
             }
             ReleaseOutcome::DragFinished { anchor } => {
-                self.wheel.close();
-                self.sync_overlay_visuals();
                 if let Some(window) = self.window.as_ref() {
                     window.set_outer_position(PhysicalPosition::new(anchor.0, anchor.1));
                 }
                 let _ = self.storage.update_pet_anchor(anchor.0, anchor.1);
+                self.reanchor_popover();
             }
         }
 
         let (lx, ly) = self.last_cursor_local;
-        self.update_cursor_hittest(lx, ly);
+        // Recompute the hit-test against the refreshed pose/mask.
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let is_hit = self.should_hit_logical(lx / s, ly / s, s);
+        self.set_hittest(is_hit);
     }
 
     fn shutdown(&mut self) {
         let _ = self.usage_tracker.flush(&self.storage);
+        let _ = send_ipc_message(UI_PIPE_NAME, &IpcMessage::ClosePopover);
     }
 }
 
@@ -613,9 +770,11 @@ impl ApplicationHandler for OverlayApp {
         let win = Arc::new(win);
 
         let inner = win.inner_size();
+        let pet_center = (position.0 + approx_size / 2, position.1 + approx_size / 2);
+        let monitor_area = work_area_for_point(pet_center);
         let clamped = window::resolve_initial_position(
             self.saved_anchor(),
-            work_area,
+            monitor_area,
             inner.width as i32,
             inner.height as i32,
         );
@@ -634,12 +793,8 @@ impl ApplicationHandler for OverlayApp {
             return;
         };
 
-        let Some(renderer) = OverlayRenderer::new(
-            inner.width,
-            inner.height,
-            win.scale_factor(),
-            self.onboarding.clone(),
-        ) else {
+        let Some(renderer) = OverlayRenderer::new(inner.width, inner.height, win.scale_factor())
+        else {
             eprintln!("dexlet-overlay: failed to allocate tiny-skia pixmap");
             event_loop.exit();
             return;
@@ -653,6 +808,11 @@ impl ApplicationHandler for OverlayApp {
         // deadlock on WS_EX_TRANSPARENT right at launch.
         let delay = self.poll_global_hittest();
         self.next_hittest_poll = Instant::now() + delay;
+
+        if self.needs_onboarding && !self.onboarding_opened {
+            self.onboarding_opened = true;
+            self.open_onboarding();
+        }
     }
 
     fn window_event(
@@ -670,13 +830,9 @@ impl ApplicationHandler for OverlayApp {
                 self.modifiers = mods.state();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let now = Instant::now();
-                if self.onboarding.active {
-                    self.handle_onboarding_key(event.logical_key, now);
-                } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                    if self.wheel.is_open {
-                        self.wheel.close();
-                        self.sync_overlay_visuals();
+                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                    if self.popover_open_tab.is_some() {
+                        self.close_popover();
                     } else {
                         self.shutdown();
                         event_loop.exit();
@@ -716,9 +872,9 @@ impl ApplicationHandler for OverlayApp {
             } => {
                 let _ = self.resolve_local_logical_cursor();
                 if self.modifiers.shift_key() {
-                    self.toggle_pomodoro(Instant::now());
+                    self.handle_pomodoro_command(PomodoroCommand::Toggle);
                 } else {
-                    open_or_focus_dashboard(DashboardTab::ScreenTime);
+                    self.open_popover(DashboardTab::ScreenTime);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -729,21 +885,11 @@ impl ApplicationHandler for OverlayApp {
                     .as_ref()
                     .map_or(1.0, |window| window.scale_factor());
                 if let Some((nx, ny)) = self.drag.on_move(screen_cursor, scale) {
-                    if self.wheel.is_open {
-                        self.wheel.close();
-                        self.sync_overlay_visuals();
-                    }
                     if let Some(window) = self.window.as_ref() {
                         window.set_outer_position(PhysicalPosition::new(nx, ny));
                     }
                     self.set_hittest(true);
                 } else {
-                    if self.wheel.is_open {
-                        let (lx, ly) = self.logical_cursor();
-                        if self.wheel.set_hovered(RadialWheelState::hit_test(lx, ly)) {
-                            self.sync_overlay_visuals();
-                        }
-                    }
                     self.update_cursor_hittest(position.x, position.y);
                 }
             }
@@ -759,13 +905,6 @@ impl ApplicationHandler for OverlayApp {
         self.poll_ipc(now);
         self.poll_tray(event_loop, now);
 
-        if self.onboarding.active && now >= self.next_cursor_blink {
-            self.next_cursor_blink = now + CURSOR_BLINK_INTERVAL;
-            if self.onboarding.toggle_cursor() {
-                self.sync_overlay_visuals();
-            }
-        }
-
         if now >= self.next_hittest_poll {
             let delay = self.poll_global_hittest();
             self.next_hittest_poll = now + delay;
@@ -776,15 +915,13 @@ impl ApplicationHandler for OverlayApp {
             self.next_engine_tick = now + ENGINE_TICK_INTERVAL;
         }
 
+        self.tick_pomodoro(now);
         self.update_pet_pose(now);
 
-        let mut next_wakeup = self
+        let next_wakeup = self
             .next_engine_tick
             .min(self.next_hittest_poll)
             .min(self.pet.next_wakeup(now));
-        if self.onboarding.active {
-            next_wakeup = next_wakeup.min(self.next_cursor_blink);
-        }
         event_loop.set_control_flow(ControlFlow::WaitUntil(next_wakeup));
     }
 }

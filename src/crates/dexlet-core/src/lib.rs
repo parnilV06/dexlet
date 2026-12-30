@@ -18,7 +18,7 @@ pub use ipc::{
     UI_PIPE_NAME,
 };
 pub use models::{
-    AppSettings, AppUsageSummary, DashboardTab, Note, PetProfile, PetReaction,
+    AppSettings, AppUsageSummary, DashboardTab, Note, PetProfile, PetReaction, PomodoroCommand,
     PomodoroSessionRecord, Reminder, TodoItem,
 };
 pub use platform::{default_platform_tracker, ActiveWindowInfo, PlatformTracker};

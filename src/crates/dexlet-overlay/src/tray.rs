@@ -1,16 +1,9 @@
-//! Native system tray icon (procedural `32×32` RGBA), menu events, and
-//! `dexlet-ui` dashboard IPC/spawn launcher.
+//! Native system tray icon (procedural `32×32` RGBA) and menu events.
 
-use std::process::Command;
-
-use dexlet_core::ipc::{send_ipc_message, UI_PIPE_NAME};
 use dexlet_core::palette::{AURORA_MINT, MIDNIGHT_ABYSS};
-use dexlet_core::{DashboardTab, IpcMessage};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-
-use crate::radial_wheel::tab_slug;
 
 /// Actions emitted from the native system tray menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +29,8 @@ impl OverlayTray {
     /// Build and register the system tray icon and menu.
     pub fn new() -> Option<Self> {
         let menu = Menu::new();
-        let open_dashboard = MenuItem::new("Open Dashboard", true, None);
-        let toggle_pomodoro = MenuItem::new("Start / Pause Pomodoro", true, None);
+        let open_dashboard = MenuItem::new("Open Dexlet", true, None);
+        let toggle_pomodoro = MenuItem::new("Start / Pause Focus", true, None);
         let toggle_sleep = MenuItem::new("Toggle Sleep", true, None);
         let reset_position = MenuItem::new("Reset Position", true, None);
         let sep = PredefinedMenuItem::separator();
@@ -94,31 +87,6 @@ impl OverlayTray {
             None
         }
     }
-}
-
-/// Focus an existing `dexlet-ui` instance via IPC or spawn the sibling binary.
-pub fn open_or_focus_dashboard(tab: DashboardTab) {
-    let msg = IpcMessage::FocusTab { tab };
-    if send_ipc_message(UI_PIPE_NAME, &msg).is_ok() {
-        return;
-    }
-
-    let Ok(current_exe) = std::env::current_exe() else {
-        return;
-    };
-    let Some(dir) = current_exe.parent() else {
-        return;
-    };
-    let exe_name = if cfg!(windows) {
-        "dexlet-ui.exe"
-    } else {
-        "dexlet-ui"
-    };
-    let ui_path = dir.join(exe_name);
-    let _ = Command::new(ui_path)
-        .arg("--tab")
-        .arg(tab_slug(tab))
-        .spawn();
 }
 
 /// Rasterize a crisp `32 × 32` unpremultiplied RGBA Dexlet hexagon tray icon.
