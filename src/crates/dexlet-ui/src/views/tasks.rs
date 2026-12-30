@@ -48,15 +48,15 @@ pub fn show_tasks(
                 {
                     action = Some(TaskAction::Add);
                 }
-                if ui
+                // Disabled "+": stay neutral slate instead of dim mint.
+                let can_add = !input.trim().is_empty();
+                let add = ui
                     .button("Add task")
-                    .primary()
                     .icon_only()
                     .icon(IconName::Plus)
-                    .disabled(input.trim().is_empty())
-                    .tooltip("Add task")
-                    .clicked()
-                {
+                    .tooltip("Add task");
+                let add = if can_add { add.primary() } else { add };
+                if add.disabled(!can_add).clicked() {
                     action = Some(TaskAction::Add);
                 }
             });

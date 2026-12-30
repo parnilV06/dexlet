@@ -243,6 +243,68 @@ mod tests {
     }
 
     #[test]
+    fn hourly_interval_rules_fire_every_60_and_120_minutes() {
+        let storage = Storage::open_in_memory().unwrap();
+        let scheduler = ReminderScheduler::new();
+
+        let start = dt(2026, 12, 18, 9, 0);
+        let hourly = storage
+            .add_reminder(
+                "Drink water",
+                &(start + ChronoDuration::minutes(60)).to_rfc3339(),
+                Some("hourly_interval:60"),
+            )
+            .unwrap();
+        let two_hourly = storage
+            .add_reminder(
+                "Stretch",
+                &(start + ChronoDuration::minutes(120)).to_rfc3339(),
+                Some("hourly_interval:120"),
+            )
+            .unwrap();
+
+        // Nothing fires before the first interval elapses ("start after" behaviour).
+        assert!(scheduler.evaluate_due(start, &storage).unwrap().is_empty());
+        assert!(scheduler
+            .evaluate_due(start + ChronoDuration::minutes(59), &storage)
+            .unwrap()
+            .is_empty());
+
+        // At +60 min only the hourly reminder fires and advances by 60 minutes.
+        let fired_hour = scheduler
+            .evaluate_due(start + ChronoDuration::minutes(60), &storage)
+            .unwrap();
+        assert_eq!(fired_hour.len(), 1);
+        assert_eq!(fired_hour[0].id, hourly.id);
+        let all = storage.list_reminders().unwrap();
+        let next_hour = all.iter().find(|r| r.id == hourly.id).unwrap();
+        let next_hour_at = DateTime::parse_from_rfc3339(&next_hour.trigger_at)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(next_hour_at, start + ChronoDuration::minutes(120));
+
+        // At +120 min both the hourly reminder and the 120-minute reminder fire.
+        let fired = scheduler
+            .evaluate_due(start + ChronoDuration::minutes(120), &storage)
+            .unwrap();
+        let fired_ids: Vec<i64> = fired.iter().map(|r| r.id).collect();
+        assert!(fired_ids.contains(&hourly.id));
+        assert!(fired_ids.contains(&two_hourly.id));
+        let all = storage.list_reminders().unwrap();
+        let next_two_hourly = all.iter().find(|r| r.id == two_hourly.id).unwrap();
+        let next_two_hourly_at = DateTime::parse_from_rfc3339(&next_two_hourly.trigger_at)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(next_two_hourly_at, start + ChronoDuration::minutes(240));
+
+        // No double-fire on the same instant.
+        assert!(scheduler
+            .evaluate_due(start + ChronoDuration::minutes(120), &storage)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn break_nudge_respects_interval_and_reset() {
         let mut scheduler = ReminderScheduler::new();
         let settings = AppSettings::default(); // 1500s focus interval

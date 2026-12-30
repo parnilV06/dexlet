@@ -101,6 +101,67 @@ pub struct Reminder {
     pub last_fired_at: Option<String>,
 }
 
+/// Global show/hide shortcut presets for the resident overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToggleHotkey {
+    #[default]
+    CtrlAltD,
+    CtrlAltSpace,
+    AltShiftD,
+    CtrlShiftX,
+    Off,
+}
+
+impl ToggleHotkey {
+    /// Every selectable preset, in display order.
+    pub const ALL: [Self; 5] = [
+        Self::CtrlAltD,
+        Self::CtrlAltSpace,
+        Self::AltShiftD,
+        Self::CtrlShiftX,
+        Self::Off,
+    ];
+
+    /// Stable string stored in the SQLite `settings` table.
+    pub const fn as_setting(self) -> &'static str {
+        match self {
+            Self::CtrlAltD => "ctrl+alt+d",
+            Self::CtrlAltSpace => "ctrl+alt+space",
+            Self::AltShiftD => "alt+shift+d",
+            Self::CtrlShiftX => "ctrl+shift+x",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parse a stored setting value; unknown or empty values fall back to `Ctrl+Alt+D`.
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ctrl+alt+space" => Self::CtrlAltSpace,
+            "alt+shift+d" => Self::AltShiftD,
+            "ctrl+shift+x" => Self::CtrlShiftX,
+            "off" => Self::Off,
+            _ => Self::CtrlAltD,
+        }
+    }
+
+    /// Human-readable label shown in Settings and the tray menu.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CtrlAltD => "Ctrl+Alt+D",
+            Self::CtrlAltSpace => "Ctrl+Alt+Space",
+            Self::AltShiftD => "Alt+Shift+D",
+            Self::CtrlShiftX => "Ctrl+Shift+X",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Returns `true` when the shortcut is disabled.
+    pub const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// Navigation tabs exposed by `dexlet-ui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,4 +221,28 @@ pub enum PetReaction {
     ReminderPing,
     SkepticalCheck,
     OverdueAlert,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_hotkey_settings_roundtrip() {
+        assert_eq!(ToggleHotkey::default(), ToggleHotkey::CtrlAltD);
+        for preset in ToggleHotkey::ALL {
+            assert_eq!(ToggleHotkey::from_setting(preset.as_setting()), preset);
+            assert_eq!(preset.is_off(), preset == ToggleHotkey::Off);
+            assert!(!preset.label().is_empty());
+        }
+        // Unknown or empty values fall back to the default shortcut.
+        assert_eq!(ToggleHotkey::from_setting(""), ToggleHotkey::CtrlAltD);
+        assert_eq!(ToggleHotkey::from_setting("bogus"), ToggleHotkey::CtrlAltD);
+        assert_eq!(
+            ToggleHotkey::from_setting("  Ctrl+Alt+Space "),
+            ToggleHotkey::CtrlAltSpace
+        );
+        assert_eq!(ToggleHotkey::Off.label(), "Off");
+        assert_eq!(ToggleHotkey::CtrlShiftX.label(), "Ctrl+Shift+X");
+    }
 }

@@ -63,7 +63,7 @@ Dexlet uses a **split-process, shared-storage, dual-pipe IPC architecture** to k
 |                           dexlet-ui (On-Demand Bin)                             |
 |                                                                                 |
 |  [cpui 0.4 + cpui-icons 0.4 Borderless Transparent Glass Popover, 392 x 552]    |
-|  [Views: Focus | Tasks | Notes | Reminders | Stats | Settings + Onboarding]     |
+|  [Views: Stats | Focus | Tasks | Notes | Reminders | Settings + Onboarding]     |
 |  [Spring Entrance/Exit] [Pin / Esc / Outside-Click Collapse] [Autostart Reg]    |
 +---------------------------------------------------------------------------------+
                                          |
@@ -138,8 +138,9 @@ Dexlet uses a **split-process, shared-storage, dual-pipe IPC architecture** to k
    -> overlay computes work area of pet's monitor + popover placement (above/below/centered, clamped)
    -> IF pet_profile missing: send OpenOnboarding { dx, dy, work_w, work_h } to UI_PIPE_NAME
    -> ELSE if popover already open: send ClosePopover to UI_PIPE_NAME
-   -> ELSE: send OpenPopover { tab: Focus, dx, dy, work_w, work_h } to UI_PIPE_NAME
-            (if unreachable: spawn dexlet-ui.exe --tab focus --dx .. --dy .. --work-w .. --work-h ..)
+   -> ELSE: send OpenPopover { tab: Stats, dx, dy, work_w, work_h } to UI_PIPE_NAME
+            (if unreachable: spawn dexlet-ui.exe --tab stats --dx .. --dy .. --work-w .. --work-h ..)
+            (clicking the live mini-pill sends OpenPopover { tab: Focus, .. })
    -> popover receives the message (or startup args), positions itself, focuses, and springs in
    -> overlay hides its mini-pill while the popover is open
 ```

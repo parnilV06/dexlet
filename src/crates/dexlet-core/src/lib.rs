@@ -19,7 +19,7 @@ pub use ipc::{
 };
 pub use models::{
     AppSettings, AppUsageSummary, DashboardTab, Note, PetProfile, PetReaction, PomodoroCommand,
-    PomodoroSessionRecord, Reminder, TodoItem,
+    PomodoroSessionRecord, Reminder, TodoItem, ToggleHotkey,
 };
 pub use platform::{default_platform_tracker, ActiveWindowInfo, PlatformTracker};
 pub use pomodoro::{PomodoroEngine, PomodoroEvent, PomodoroPhase};

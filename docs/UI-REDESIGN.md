@@ -46,7 +46,7 @@ the pet, plus a pure Rust spring module.**
   an unpinned click there dismisses the popover like any other outside click.
 * Real DWM blur/acrylic behind a layered surface conflicts with per-pixel
   layered composition without a DirectComposition rewrite. We chose honest
-  translucent glass (90 % opaque midnight slate plus a soft top sheen) over a
+  translucent glass (95 % opaque midnight slate plus a soft top sheen) over a
   fragile compositor experiment. The architecture keeps the door open to add
   DirectComposition later without touching `dexlet-core`.
 * Why not Path A (Direct2D + DirectComposition): it would add a DirectX
@@ -86,14 +86,17 @@ zero GPU toolkit.
   mood, headphones prop, and mini-pill.
 * **Mini-pill:** while a Pomodoro is running and the popover is closed, the
   overlay draws a small translucent capsule above the pet with a mint progress
-  ring and seven-segment `MM:SS`. Clicking the pet (or the pill) opens the
-  popover on Focus.
+  ring and seven-segment `MM:SS`. Clicking the pill opens the popover on
+  Focus; clicking the pet opens it on Stats. A global show/hide hotkey
+  (`Ctrl+Alt+D` by default) hides Dexlet into the background or summons it
+  on top of everything, including fullscreen games.
 * **Dismissal:** `Esc`, clicking the close button, clicking the pet again, or
   clicking outside (the popover loses focus) collapses the panel. A pin button
   keeps it open when focus is lost. Unpinned dismissals animate the panel out
   before the process exits, so memory returns to `0 MB`.
 * **Navigation:** one compact segmented pill bar (`Focus`, `Tasks`, `Notes`,
-  `Remind`, `Stats`); the Settings gear sits in the header next to Pin and
+  `Stats`, `Focus`, `Tasks`, `Notes`, `Remind`, with `Stats` first and default);
+  the Settings gear sits in the header next to Pin and
   Close, and shows an outlined active state when Settings is open. The active
   pill slides with a spring. Panels keep a stable height so switching does not
   jump; content swaps in place. Onboarding is a separate centered glass card
@@ -105,9 +108,10 @@ zero GPU toolkit.
 
 | Token | Value | Use |
 | :--- | :--- | :--- |
-| `GLASS` | `#08131E` at 90 % alpha | Panel fill |
+| `GLASS` | `#08131E` at 95 % alpha | Panel fill (crisp over text-heavy apps) |
 | `GLASS_SOFT` | `#0E2130` at 55 % alpha | Top sheen band |
 | `ROW_TINT` | `#FFFFFF` at 4.5 % alpha | Flat row fills |
+| `ROW_TINT_HOVER` | `#FFFFFF` at 8.5 % alpha | Hovered rows and list items |
 | `RIM` | `#CBEFEB` at 10 % alpha | Single hairline border |
 | `AURORA_MINT` | `#2AEAB9` | Progress arcs, primary CTA, checks, pet |
 | `MIST` | `#E6F4F1` | Primary text |
@@ -147,4 +151,4 @@ integration (`dt` clamped to `1/120 s` steps):
 
 Product copy only. No mechanism words ("Autosaves 500 ms", "local-first",
 "IME", "evaluated every 5s"). Examples: "Saved", "12 words", "Recent",
-"Name your Dexlet", "Start Focus", "Ready when you are", "Today · 15:00".
+"Name your Dexlet", "Start Focus", "Ready when you are", "Today · 1:00 PM · Once".

@@ -31,8 +31,77 @@ pub trait PlatformTracker: Send + Sync {
     /// Returns global desktop cursor coordinates, if available.
     fn cursor_position(&self) -> Option<(i32, i32)>;
 
-    /// Returns `true` if a non-shell foreground window covers the entire active monitor.
+    /// Returns `true` only for a genuine fullscreen foreground window (exclusive
+    /// D3D games or true borderless fullscreen media), never for maximized or
+    /// framed desktop apps.
     fn is_foreground_fullscreen(&self) -> bool;
+}
+
+/// Notification/presentation state reported by `SHQueryUserNotificationState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotificationState {
+    /// `QUNS_RUNNING_D3D_FULL_SCREEN`: an exclusive D3D fullscreen app is running.
+    D3dFullScreen,
+    /// `QUNS_BUSY`: a full-screen app (F11 / video fullscreen) suppressed notifications.
+    Busy,
+    /// Any other state (normal desktop, presentation mode, quiet time, ...).
+    #[default]
+    Other,
+}
+
+/// Plain window facts needed to classify a foreground window as true fullscreen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FullscreenWindowInfo {
+    pub class_name: String,
+    pub exe_name: Option<String>,
+    pub is_own_process: bool,
+    pub is_zoomed: bool,
+    pub has_caption: bool,
+    pub has_thick_frame: bool,
+    pub covers_full_monitor: bool,
+    pub notification_state: NotificationState,
+}
+
+/// Returns `true` for taskbar / desktop shell window classes.
+pub fn is_shell_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW"
+    )
+}
+
+/// Pure fullscreen classifier shared by Win32 probing and unit tests.
+///
+/// A window counts as true fullscreen only when it is not a shell window,
+/// not owned by Dexlet, covers the whole monitor, is not maximized
+/// (`IsZoomed`), and has neither a caption nor a sizing frame. Exclusive
+/// D3D fullscreen apps are always accepted once they cover the monitor.
+pub fn is_true_fullscreen(info: &FullscreenWindowInfo) -> bool {
+    if is_shell_class(&info.class_name) || info.is_own_process {
+        return false;
+    }
+    if let Some(exe) = info.exe_name.as_deref() {
+        if exe.eq_ignore_ascii_case("dexlet-overlay.exe")
+            || exe.eq_ignore_ascii_case("dexlet-ui.exe")
+        {
+            return false;
+        }
+    }
+    if !info.covers_full_monitor {
+        return false;
+    }
+    if info.notification_state == NotificationState::D3dFullScreen {
+        return true;
+    }
+    if info.is_zoomed {
+        return false;
+    }
+    if info.has_caption || info.has_thick_frame {
+        return false;
+    }
+    // Borderless window covering the full monitor (F11 browser fullscreen or
+    // video fullscreen), including when the OS reports `QUNS_BUSY`.
+    true
 }
 
 /// Construct the default [`PlatformTracker`] for the current operating system.
@@ -185,6 +254,101 @@ fn title_case_word(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn candidate() -> FullscreenWindowInfo {
+        FullscreenWindowInfo {
+            class_name: "Chrome_WidgetWin_1".to_owned(),
+            exe_name: Some("chrome.exe".to_owned()),
+            is_own_process: false,
+            is_zoomed: false,
+            has_caption: false,
+            has_thick_frame: false,
+            covers_full_monitor: true,
+            notification_state: NotificationState::Busy,
+        }
+    }
+
+    #[test]
+    fn maximized_framed_desktop_app_is_not_fullscreen() {
+        let mut info = candidate();
+        info.is_zoomed = true;
+        info.has_caption = true;
+        info.has_thick_frame = true;
+        assert!(!is_true_fullscreen(&info));
+
+        // Even a borderless window that only covers the maximized work area.
+        let mut work_area_only = candidate();
+        work_area_only.covers_full_monitor = false;
+        work_area_only.notification_state = NotificationState::Other;
+        assert!(!is_true_fullscreen(&work_area_only));
+
+        // A framed window that happens to span the monitor is not fullscreen.
+        let mut framed = candidate();
+        framed.has_caption = true;
+        framed.notification_state = NotificationState::Other;
+        assert!(!is_true_fullscreen(&framed));
+        let mut thick = candidate();
+        thick.has_thick_frame = true;
+        thick.notification_state = NotificationState::Other;
+        assert!(!is_true_fullscreen(&thick));
+        let mut zoomed = candidate();
+        zoomed.is_zoomed = true;
+        zoomed.notification_state = NotificationState::Other;
+        assert!(!is_true_fullscreen(&zoomed));
+    }
+
+    #[test]
+    fn d3d_and_borderless_full_monitor_windows_are_fullscreen() {
+        let mut d3d = candidate();
+        d3d.exe_name = Some("game.exe".to_owned());
+        d3d.class_name = "UnrealWindow".to_owned();
+        d3d.notification_state = NotificationState::D3dFullScreen;
+        // D3D exclusive fullscreen can report odd styles; covering the monitor is enough.
+        d3d.has_caption = true;
+        d3d.is_zoomed = true;
+        assert!(is_true_fullscreen(&d3d));
+
+        let borderless = candidate();
+        assert_eq!(borderless.notification_state, NotificationState::Busy);
+        assert!(is_true_fullscreen(&borderless));
+
+        let mut accepts_notifications = candidate();
+        accepts_notifications.notification_state = NotificationState::Other;
+        assert!(is_true_fullscreen(&accepts_notifications));
+    }
+
+    #[test]
+    fn shell_and_dexlet_windows_are_never_fullscreen() {
+        for class_name in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+        ] {
+            let mut info = candidate();
+            info.class_name = class_name.to_owned();
+            assert!(
+                !is_true_fullscreen(&info),
+                "{class_name} must not hide Dexlet"
+            );
+        }
+
+        let mut own_process = candidate();
+        own_process.is_own_process = true;
+        assert!(!is_true_fullscreen(&own_process));
+
+        let mut own_exe = candidate();
+        own_exe.exe_name = Some("Dexlet-Overlay.exe".to_owned());
+        assert!(!is_true_fullscreen(&own_exe));
+
+        let mut own_ui = candidate();
+        own_ui.exe_name = Some("DEXLET-UI.EXE".to_owned());
+        assert!(!is_true_fullscreen(&own_ui));
+
+        let mut missing_exe = candidate();
+        missing_exe.exe_name = None;
+        assert!(is_true_fullscreen(&missing_exe));
+    }
 
     #[test]
     fn human_display_name_cleans_uwp_and_pascal_case() {

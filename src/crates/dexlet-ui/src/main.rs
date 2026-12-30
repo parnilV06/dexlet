@@ -22,18 +22,18 @@ pub const POPOVER_WINDOW_H: f32 = 552.0;
 ///
 /// Supports short slugs (`stats`, `focus`, `tasks`, `notes`, `reminders`,
 /// `settings`) and legacy aliases (`screen_time`, `pomodoro`, `todos`,
-/// `notepad`). Defaults safely to [`DashboardTab::Pomodoro`] (the Focus tab)
-/// because clicking Dexlet opens Focus by default.
+/// `notepad`). Defaults safely to [`DashboardTab::ScreenTime`] (`Stats`)
+/// because clicking Dexlet opens Stats by default.
 pub fn parse_tab_arg(args: impl IntoIterator<Item = String>) -> DashboardTab {
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
         if arg == "--tab" {
             if let Some(slug) = iter.next() {
-                return DashboardTab::from_slug(&slug).unwrap_or(DashboardTab::Pomodoro);
+                return DashboardTab::from_slug(&slug).unwrap_or(DashboardTab::ScreenTime);
             }
         }
     }
-    DashboardTab::Pomodoro
+    DashboardTab::ScreenTime
 }
 
 /// Parse the full command line into a startup configuration.
@@ -167,14 +167,18 @@ mod tests {
             parse_tab_arg(args(&["dexlet-ui", "--tab", "settings"])),
             DashboardTab::Settings
         );
-        assert_eq!(parse_tab_arg(args(&["dexlet-ui"])), DashboardTab::Pomodoro);
+        // Missing or unknown values fall back to Stats (the primary default screen).
+        assert_eq!(
+            parse_tab_arg(args(&["dexlet-ui"])),
+            DashboardTab::ScreenTime
+        );
         assert_eq!(
             parse_tab_arg(args(&["dexlet-ui", "--tab"])),
-            DashboardTab::Pomodoro
+            DashboardTab::ScreenTime
         );
         assert_eq!(
             parse_tab_arg(args(&["dexlet-ui", "--tab", "unknown"])),
-            DashboardTab::Pomodoro
+            DashboardTab::ScreenTime
         );
     }
 

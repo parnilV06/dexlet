@@ -12,17 +12,18 @@ use cpui::{App, AppControl, IconName, Key, Style, Ui, Window};
 use dexlet_core::db::sanitize_pet_name;
 use dexlet_core::{
     send_ipc_message, AppSettings, AppUsageSummary, DashboardTab, IpcMessage, IpcServer, Note,
-    PetReaction, PomodoroCommand, PomodoroPhase, Reminder, Storage, TodoItem, DEFAULT_PIPE_NAME,
-    UI_PIPE_NAME,
+    PetReaction, PomodoroCommand, PomodoroPhase, Reminder, Storage, TodoItem, ToggleHotkey,
+    DEFAULT_PIPE_NAME, UI_PIPE_NAME,
 };
 
 use crate::autostart;
 use crate::spring::{MotionStyle, Spring, PRESET_PANEL_DAMPING, PRESET_PANEL_STIFFNESS};
 use crate::theme::{format_mm_ss, GLASS, GLASS_SOFT, MINT, MIST, MUTED_SLATE, RIM, SLATE_TEXT};
 use crate::views::focus::{show_focus, FocusAction, FocusData};
-use crate::views::notes::{show_notes, NoteAction};
+use crate::views::notes::{show_notes, NoteAction, NotesMode};
 use crate::views::reminders::{
-    preset_minutes_for_index, repeat_rule_for_index, show_reminders, ReminderAction,
+    build_reminder_schedule, show_reminders, IntervalUnit, ReminderAction, ReminderDraft,
+    ReminderMode,
 };
 use crate::views::settings::{show_settings, SettingsAction, POMODORO_PRESETS};
 use crate::views::stats::{show_stats, StatsData, StatsRange};
@@ -123,6 +124,7 @@ pub struct DashboardApp {
     task_input: String,
     // Notes
     notes: Vec<Note>,
+    notes_mode: NotesMode,
     active_note_id: i64,
     note_title: String,
     note_body: String,
@@ -131,12 +133,18 @@ pub struct DashboardApp {
     // Reminders
     reminders: Vec<Reminder>,
     reminder_title: String,
+    reminder_mode: ReminderMode,
     reminder_preset_idx: u8,
     reminder_repeat_idx: u8,
+    reminder_time_input: String,
+    reminder_interval_value: String,
+    reminder_interval_unit: IntervalUnit,
     // Settings
     pet_name_input: String,
     break_nudge_mins: u64,
     autostart_enabled: bool,
+    toggle_hotkey: ToggleHotkey,
+    hotkey_registered: Option<bool>,
     settings_saved_until: Option<Instant>,
     // Background IPC + timer wake bridges
     ipc_rx: Option<mpsc::Receiver<IpcMessage>>,
@@ -171,6 +179,7 @@ impl DashboardApp {
             .ok()
             .flatten()
             .map_or(MotionStyle::Spring, |v| MotionStyle::from_setting(&v));
+        let toggle_hotkey = storage.load_toggle_hotkey().unwrap_or_default();
 
         let todos = storage.list_todos().unwrap_or_default();
         let reminders = storage.list_reminders().unwrap_or_default();
@@ -223,6 +232,7 @@ impl DashboardApp {
             task_filter: TaskFilter::All,
             task_input: String::new(),
             notes,
+            notes_mode: NotesMode::List,
             active_note_id,
             note_title,
             note_body,
@@ -230,10 +240,16 @@ impl DashboardApp {
             note_last_edit: None,
             reminders,
             reminder_title: String::new(),
+            reminder_mode: ReminderMode::In,
             reminder_preset_idx: 0,
             reminder_repeat_idx: 0,
+            reminder_time_input: "1:00 PM".to_owned(),
+            reminder_interval_value: "1".to_owned(),
+            reminder_interval_unit: IntervalUnit::Hours,
             break_nudge_mins,
             autostart_enabled,
+            toggle_hotkey,
+            hotkey_registered: None,
             settings_saved_until: None,
             ipc_rx: None,
             wake_signal: WakeSignal::new(),
@@ -343,7 +359,31 @@ impl DashboardApp {
         if tab == DashboardTab::ScreenTime {
             self.refresh_stats();
         }
+        if tab == DashboardTab::Notepad {
+            self.reload_notes();
+        }
         self.refresh_wake_flag();
+    }
+
+    /// Reload all saved notes from SQLite and keep the active note valid.
+    fn reload_notes(&mut self) {
+        self.notes = self.storage.list_notes().unwrap_or_default();
+        if self.notes.iter().any(|n| n.id == self.active_note_id) {
+            return;
+        }
+        if let Some(first_id) = self.notes.first().map(|n| n.id) {
+            self.load_note(first_id);
+        } else {
+            self.clear_note();
+        }
+    }
+
+    fn clear_note(&mut self) {
+        self.active_note_id = 0;
+        self.note_title.clear();
+        self.note_body.clear();
+        self.note_dirty = false;
+        self.note_last_edit = None;
     }
 
     fn flush_note(&mut self) {
@@ -357,9 +397,11 @@ impl DashboardApp {
         };
         let _ = self.storage.rename_note(self.active_note_id, &clean_title);
         let _ = self.storage.save_note(self.active_note_id, &self.note_body);
+        let updated_at = Local::now().to_rfc3339();
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == self.active_note_id) {
             n.title = clean_title;
             n.content = self.note_body.clone();
+            n.updated_at = updated_at;
         }
         self.note_dirty = false;
         self.note_last_edit = None;
@@ -372,6 +414,8 @@ impl DashboardApp {
             self.note_body = note.content.clone();
             self.note_dirty = false;
             self.note_last_edit = None;
+        } else {
+            self.clear_note();
         }
     }
 
@@ -533,6 +577,17 @@ impl DashboardApp {
 
     fn handle_note_action(&mut self, action: NoteAction) {
         match action {
+            NoteAction::Open(id) => {
+                if id != self.active_note_id {
+                    self.flush_note();
+                    self.load_note(id);
+                }
+                self.notes_mode = NotesMode::Editor;
+            }
+            NoteAction::BackToList => {
+                self.flush_note();
+                self.notes_mode = NotesMode::List;
+            }
             NoteAction::New => {
                 self.flush_note();
                 let title = format!("Note {}", self.notes.len() + 1);
@@ -540,22 +595,14 @@ impl DashboardApp {
                     let id = note.id;
                     self.notes.push(note);
                     self.load_note(id);
+                    self.notes_mode = NotesMode::Editor;
                 }
             }
-            NoteAction::Select(id) => {
-                if id != self.active_note_id {
+            NoteAction::Delete(id) => {
+                if id == self.active_note_id {
                     self.flush_note();
-                    self.load_note(id);
                 }
-            }
-            NoteAction::Delete => {
-                if self.notes.len() > 1 {
-                    let _ = self.storage.delete_note(self.active_note_id);
-                    self.notes = self.storage.list_notes().unwrap_or_default();
-                    if let Some(first_id) = self.notes.first().map(|n| n.id) {
-                        self.load_note(first_id);
-                    }
-                }
+                self.delete_note_and_select(id);
             }
             NoteAction::Edited => {
                 self.note_dirty = true;
@@ -565,6 +612,22 @@ impl DashboardApp {
         self.refresh_wake_flag();
     }
 
+    /// Delete a note and pick a clean fallback. Deleting the last note leaves
+    /// an empty list with no active note instead of an invalid selection.
+    fn delete_note_and_select(&mut self, id: i64) {
+        let _ = self.storage.delete_note(id);
+        self.notes = self.storage.list_notes().unwrap_or_default();
+        let active_missing = !self.notes.iter().any(|n| n.id == self.active_note_id);
+        if self.active_note_id == id || active_missing {
+            if let Some(first_id) = self.notes.first().map(|n| n.id) {
+                self.load_note(first_id);
+            } else {
+                self.clear_note();
+                self.notes_mode = NotesMode::List;
+            }
+        }
+    }
+
     fn handle_reminder_action(&mut self, action: ReminderAction) {
         match action {
             ReminderAction::Add => {
@@ -572,12 +635,25 @@ impl DashboardApp {
                 if title.is_empty() {
                     return;
                 }
-                let mins = preset_minutes_for_index(self.reminder_preset_idx);
-                let trigger_at = (Local::now() + ChronoDuration::minutes(mins)).to_rfc3339();
-                let repeat = repeat_rule_for_index(self.reminder_repeat_idx);
+                let now = Local::now();
+                let Ok(schedule) = build_reminder_schedule(
+                    self.reminder_mode,
+                    now,
+                    self.reminder_preset_idx,
+                    self.reminder_repeat_idx,
+                    &self.reminder_time_input,
+                    &self.reminder_interval_value,
+                    self.reminder_interval_unit,
+                ) else {
+                    return;
+                };
                 if self
                     .storage
-                    .add_reminder(&title, &trigger_at, repeat)
+                    .add_reminder(
+                        &title,
+                        &schedule.trigger_at.to_rfc3339(),
+                        schedule.repeat_rule.as_deref(),
+                    )
                     .is_ok()
                 {
                     self.reminder_title.clear();
@@ -659,6 +735,13 @@ impl DashboardApp {
                     );
                     self.settings_saved_until = Some(now + Duration::from_secs(2));
                 }
+            }
+            SettingsAction::SetToggleHotkey(preset) => {
+                self.toggle_hotkey = preset;
+                self.hotkey_registered = None;
+                let _ = self.storage.save_toggle_hotkey(preset);
+                self.settings_saved_until = Some(now + Duration::from_secs(2));
+                self.notify_settings_updated();
             }
         }
     }
@@ -848,6 +931,9 @@ impl DashboardApp {
             .aria_label("Sections")
             .children(|group| {
                 group
+                    .item(DashboardTab::ScreenTime, "Stats")
+                    .icon(IconName::Clock);
+                group
                     .item(DashboardTab::Pomodoro, "Focus")
                     .icon(IconName::Timer);
                 group
@@ -859,9 +945,6 @@ impl DashboardApp {
                 group
                     .item(DashboardTab::Reminders, "Remind")
                     .icon(IconName::Bell);
-                group
-                    .item(DashboardTab::ScreenTime, "Stats")
-                    .icon(IconName::Clock);
             });
         if changed {
             self.set_tab(tab);
@@ -915,25 +998,32 @@ impl DashboardApp {
                 }
             }
             DashboardTab::Notepad => {
+                let now = Local::now();
                 if let Some(action) = show_notes(
                     ui,
                     &self.notes,
                     self.active_note_id,
+                    self.notes_mode,
                     &mut self.note_title,
                     &mut self.note_body,
                     self.note_dirty,
+                    now,
                 ) {
                     self.handle_note_action(action);
                 }
             }
             DashboardTab::Reminders => {
-                if let Some(action) = show_reminders(
-                    ui,
-                    &self.reminders,
-                    &mut self.reminder_title,
-                    &mut self.reminder_preset_idx,
-                    &mut self.reminder_repeat_idx,
-                ) {
+                let now = Local::now();
+                let draft = ReminderDraft {
+                    title: &mut self.reminder_title,
+                    mode: &mut self.reminder_mode,
+                    preset_idx: &mut self.reminder_preset_idx,
+                    repeat_idx: &mut self.reminder_repeat_idx,
+                    time_input: &mut self.reminder_time_input,
+                    interval_value: &mut self.reminder_interval_value,
+                    interval_unit: &mut self.reminder_interval_unit,
+                };
+                if let Some(action) = show_reminders(ui, &self.reminders, now, draft) {
                     self.handle_reminder_action(action);
                 }
             }
@@ -946,6 +1036,8 @@ impl DashboardApp {
                     self.break_nudge_mins,
                     self.motion_style,
                     self.autostart_enabled,
+                    self.toggle_hotkey,
+                    self.hotkey_registered,
                     saved_flash,
                 ) {
                     self.handle_settings_action(action);
@@ -1108,6 +1200,10 @@ impl App for DashboardApp {
                     self.pomodoro_running = is_running;
                     self.pomodoro_blocks = completed_blocks;
                 }
+                IpcMessage::HotkeyStatus { preset, registered } => {
+                    self.toggle_hotkey = preset;
+                    self.hotkey_registered = Some(registered);
+                }
                 IpcMessage::SettingsUpdated
                 | IpcMessage::PomodoroCommand { .. }
                 | IpcMessage::TriggerReaction { .. }
@@ -1245,11 +1341,11 @@ mod tests {
         let mut ctx = Context::new(aurora_theme());
 
         for (tab, name) in [
+            (DashboardTab::ScreenTime, "stats"),
             (DashboardTab::Pomodoro, "focus"),
             (DashboardTab::Todos, "tasks"),
             (DashboardTab::Notepad, "notes"),
             (DashboardTab::Reminders, "reminders"),
-            (DashboardTab::ScreenTime, "stats"),
             (DashboardTab::Settings, "settings"),
         ] {
             app.active_tab = tab;
@@ -1259,11 +1355,121 @@ mod tests {
             dump_raw(name, snap.width, snap.height, &snap.pixels);
         }
 
+        // Notes editor view as well as the list view.
+        app.active_tab = DashboardTab::Notepad;
+        app.notes_mode = NotesMode::Editor;
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let snap = target.snapshot();
+        dump_raw("notes_editor", snap.width, snap.height, &snap.pixels);
+
+        // Reminders composer in `At time` and `Every` modes.
+        app.active_tab = DashboardTab::Reminders;
+        app.reminder_mode = ReminderMode::AtTime;
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let snap = target.snapshot();
+        dump_raw("reminders_at", snap.width, snap.height, &snap.pixels);
+
+        app.reminder_mode = ReminderMode::Every;
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let snap = target.snapshot();
+        dump_raw("reminders_every", snap.width, snap.height, &snap.pixels);
+
         let mut first_run = seeded_app(true);
         ctx.frame(&mut target, &mut first_run);
         ctx.frame(&mut target, &mut first_run);
         let snap = target.snapshot();
         dump_raw("onboarding", snap.width, snap.height, &snap.pixels);
         assert!(first_run.onboarding);
+    }
+
+    #[test]
+    fn default_dashboard_tab_is_stats() {
+        let storage = Storage::open_in_memory().expect("memory db");
+        let _ = storage.upsert_pet_profile("Nova", 0, 0);
+        let config = StartupConfig {
+            tab: DashboardTab::ScreenTime,
+            onboarding: false,
+            anchor: None,
+            toggle_pomodoro: false,
+        };
+        let app = DashboardApp::new(storage, DashboardTab::ScreenTime, config);
+        assert_eq!(app.active_tab, DashboardTab::ScreenTime);
+    }
+
+    #[test]
+    fn notes_create_switch_delete_keep_state_consistent() {
+        let storage = Storage::open_in_memory().expect("memory db");
+        let _ = storage.upsert_pet_profile("Nova", 0, 0);
+        let first = storage.create_note("First", "alpha body").expect("first");
+        let second = storage.create_note("Second", "beta body").expect("second");
+        let config = StartupConfig {
+            tab: DashboardTab::Notepad,
+            onboarding: false,
+            anchor: None,
+            toggle_pomodoro: false,
+        };
+        let mut app = DashboardApp::new(storage, DashboardTab::Notepad, config);
+        assert_eq!(app.notes.len(), 2);
+        assert_eq!(app.notes_mode, NotesMode::List);
+        assert_eq!(app.active_note_id, first.id);
+
+        // Clicking a note opens it immediately in the editor.
+        app.handle_note_action(NoteAction::Open(second.id));
+        assert_eq!(app.notes_mode, NotesMode::Editor);
+        assert_eq!(app.active_note_id, second.id);
+        assert_eq!(app.note_title, "Second");
+        assert_eq!(app.note_body, "beta body");
+
+        // Editing and switching notes flushes synchronously to SQLite.
+        app.note_title = "Second edited".to_owned();
+        app.note_body = "beta body changed".to_owned();
+        app.handle_note_action(NoteAction::Edited);
+        assert!(app.note_dirty);
+        app.handle_note_action(NoteAction::Open(first.id));
+        assert!(!app.note_dirty);
+        assert_eq!(app.active_note_id, first.id);
+        let persisted = app.storage.list_notes().expect("notes");
+        let saved_second = persisted
+            .iter()
+            .find(|note| note.id == second.id)
+            .expect("second persists");
+        assert_eq!(saved_second.title, "Second edited");
+        assert_eq!(saved_second.content, "beta body changed");
+
+        // + New creates a note and edits it right away.
+        app.handle_note_action(NoteAction::New);
+        assert_eq!(app.notes.len(), 3);
+        assert_eq!(app.notes_mode, NotesMode::Editor);
+        let new_id = app.active_note_id;
+        assert_ne!(new_id, first.id);
+        assert_eq!(app.note_title, "Note 3");
+
+        // Back to list flushes the pending edits.
+        app.note_title = "Third".to_owned();
+        app.handle_note_action(NoteAction::Edited);
+        app.handle_note_action(NoteAction::BackToList);
+        assert_eq!(app.notes_mode, NotesMode::List);
+        assert!(!app.note_dirty);
+
+        // Deleting the active note falls back to a remaining note.
+        app.handle_note_action(NoteAction::Delete(new_id));
+        assert_eq!(app.notes.len(), 2);
+        assert_ne!(app.active_note_id, new_id);
+        assert!(app.notes.iter().any(|note| note.id == app.active_note_id));
+
+        // Deleting every remaining note clears selection gracefully and returns to List.
+        let remaining: Vec<i64> = app.notes.iter().map(|note| note.id).collect();
+        app.notes_mode = NotesMode::Editor;
+        for id in remaining {
+            app.handle_note_action(NoteAction::Delete(id));
+        }
+        assert!(app.notes.is_empty());
+        assert_eq!(app.active_note_id, 0);
+        assert_eq!(app.notes_mode, NotesMode::List);
+        assert!(app.note_title.is_empty());
+        assert!(app.note_body.is_empty());
     }
 }

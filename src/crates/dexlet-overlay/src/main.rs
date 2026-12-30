@@ -5,9 +5,11 @@
 
 mod drag;
 mod hit_test;
+mod hotkey;
 mod pet;
 mod render;
 mod tray;
+mod visibility;
 mod window;
 
 use std::num::NonZeroU32;
@@ -20,21 +22,23 @@ use dexlet_core::ipc::UI_PIPE_NAME;
 use dexlet_core::{
     default_platform_tracker, send_ipc_message, AppSettings, DashboardTab, IpcMessage, IpcServer,
     PetReaction, PlatformTracker, PomodoroCommand, PomodoroEngine, PomodoroPhase,
-    ReminderScheduler, Storage, UsageTracker, DEFAULT_PIPE_NAME,
+    ReminderScheduler, Storage, ToggleHotkey, UsageTracker, DEFAULT_PIPE_NAME,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::drag::{DragController, ReleaseOutcome};
 use crate::hit_test::{is_inside_canvas_logical, screen_cursor_to_local_logical};
+use crate::hotkey::HotkeyService;
 use crate::pet::{PetContext, PetStateMachine};
 use crate::render::pill::PillState;
 use crate::render::{OverlayRenderer, MASCOT_ANCHOR_X, MASCOT_ANCHOR_Y};
 use crate::tray::{OverlayTray, TrayAction};
+use crate::visibility::VisibilityState;
 use crate::window::{
     logical_work_offset, logical_work_size, popover_placement, work_area_for_point,
     POPOVER_WINDOW_H, POPOVER_WINDOW_W,
@@ -48,6 +52,41 @@ const HITTEST_POLL_OUTSIDE: Duration = Duration::from_millis(100);
 /// Mascot footprint in logical overlay pixels used as the popover anchor.
 const MASCOT_FOOTPRINT_W: f64 = 56.0;
 const MASCOT_FOOTPRINT_H: f64 = 52.0;
+
+/// Events forwarded to the `winit` event loop from background threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserEvent {
+    ToggleHotkey,
+}
+
+/// Result of clicking the mascot or its live Focus mini-pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PetClick {
+    Onboarding,
+    ClosePopover,
+    OpenTab(DashboardTab),
+}
+
+/// Pure click routing: the live mini-pill jumps straight to Focus, while a
+/// plain pet click toggles the popover on the default `Stats` tab.
+fn pet_click_action(needs_onboarding: bool, pill_hit: bool, popover_open: bool) -> PetClick {
+    if needs_onboarding {
+        PetClick::Onboarding
+    } else if pill_hit {
+        PetClick::OpenTab(DashboardTab::Pomodoro)
+    } else if popover_open {
+        PetClick::ClosePopover
+    } else {
+        PetClick::OpenTab(DashboardTab::ScreenTime)
+    }
+}
+
+fn start_hotkey_service(preset: ToggleHotkey, proxy: &EventLoopProxy<UserEvent>) -> HotkeyService {
+    let proxy = proxy.clone();
+    HotkeyService::start(preset, move || {
+        let _ = proxy.send_event(UserEvent::ToggleHotkey);
+    })
+}
 
 struct OverlayApp {
     storage: Storage,
@@ -68,7 +107,12 @@ struct OverlayApp {
     renderer: Option<OverlayRenderer>,
     last_hittest: bool,
     last_cursor_local: (f64, f64),
-    is_hidden_fullscreen: bool,
+    visibility: VisibilityState,
+    applied_visible: bool,
+    proxy: EventLoopProxy<UserEvent>,
+    hotkey: HotkeyService,
+    hotkey_preset: ToggleHotkey,
+    hotkey_registered: bool,
     next_engine_tick: Instant,
     next_hittest_poll: Instant,
     last_reminder_check: Instant,
@@ -80,9 +124,13 @@ struct OverlayApp {
 }
 
 impl OverlayApp {
-    fn new(storage: Storage) -> Self {
+    fn new(storage: Storage, proxy: EventLoopProxy<UserEvent>) -> Self {
         let now = Instant::now();
         let settings = storage.load_app_settings().unwrap_or_default();
+        let hotkey_preset = storage.load_toggle_hotkey().unwrap_or_default();
+        let hotkey = start_hotkey_service(hotkey_preset, &proxy);
+        let hotkey_registered = hotkey.registered();
+        let tray = OverlayTray::new(hotkey_preset);
         let needs_onboarding = storage.get_pet_profile().ok().flatten().is_none();
         let ipc_server = IpcServer::start_default().ok();
 
@@ -93,7 +141,7 @@ impl OverlayApp {
             usage_tracker: UsageTracker::new(),
             reminders: ReminderScheduler::new(),
             ipc_server,
-            tray: OverlayTray::new(),
+            tray,
             pet: PetStateMachine::new(now),
             pomodoro: PomodoroEngine::new(),
             last_ui_pomodoro_sync: None,
@@ -105,7 +153,12 @@ impl OverlayApp {
             renderer: None,
             last_hittest: true,
             last_cursor_local: (0.0, 0.0),
-            is_hidden_fullscreen: false,
+            visibility: VisibilityState::new(),
+            applied_visible: true,
+            proxy,
+            hotkey,
+            hotkey_preset,
+            hotkey_registered,
             next_engine_tick: now + ENGINE_TICK_INTERVAL,
             next_hittest_poll: now,
             last_reminder_check: now,
@@ -126,7 +179,7 @@ impl OverlayApp {
     }
 
     fn render_frame(&mut self) {
-        if self.is_hidden_fullscreen {
+        if !self.visibility.is_visible() {
             return;
         }
         let (Some(window), Some(surface), Some(renderer)) = (
@@ -213,7 +266,7 @@ impl OverlayApp {
     /// Poll global screen cursor coordinates so `WS_EX_TRANSPARENT` can never
     /// deadlock `WindowEvent::CursorMoved` when re-entering the mascot silhouette.
     fn poll_global_hittest(&mut self) -> Duration {
-        if self.is_hidden_fullscreen {
+        if !self.visibility.is_visible() {
             return HITTEST_POLL_OUTSIDE;
         }
         let (Some(window), Some(screen_pos)) =
@@ -349,6 +402,7 @@ impl OverlayApp {
         if send_ipc_message(UI_PIPE_NAME, &msg).is_ok() {
             self.popover_open_tab = Some(tab);
             self.push_pomodoro_sync(true);
+            self.push_hotkey_status();
             return;
         }
         let slug = tab.slug();
@@ -361,6 +415,65 @@ impl OverlayApp {
         ]) {
             self.popover_open_tab = Some(tab);
             self.last_ui_pomodoro_sync = None;
+            self.push_hotkey_status();
+        }
+    }
+
+    /// Tell the open popover whether the global hotkey is active.
+    fn push_hotkey_status(&self) {
+        if self.popover_open_tab.is_none() {
+            return;
+        }
+        let _ = send_ipc_message(
+            UI_PIPE_NAME,
+            &IpcMessage::HotkeyStatus {
+                preset: self.hotkey_preset,
+                registered: self.hotkey_registered,
+            },
+        );
+    }
+
+    /// Restart the global hotkey when the preset changes and sync tray/popover.
+    fn apply_hotkey(&mut self, preset: ToggleHotkey) {
+        self.hotkey.stop();
+        self.hotkey = start_hotkey_service(preset, &self.proxy);
+        self.hotkey_preset = preset;
+        self.hotkey_registered = self.hotkey.registered();
+        if let Some(tray) = self.tray.as_ref() {
+            tray.set_toggle_hotkey_label(preset);
+        }
+        self.push_hotkey_status();
+    }
+
+    /// Toggle the mascot between visible and tucked away without exiting.
+    fn toggle_visibility(&mut self, now: Instant) {
+        let _ = self.visibility.toggle();
+        self.apply_visibility(now);
+    }
+
+    /// Apply the visibility state machine to the real window, preserving
+    /// `HWND_TOPMOST` and collapsing the popover whenever Dexlet hides.
+    fn apply_visibility(&mut self, now: Instant) {
+        let visible = self.visibility.is_visible();
+        if !visible && self.popover_open_tab.is_some() {
+            self.close_popover();
+        }
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if visible {
+            window::force_always_on_top(window);
+        }
+        if visible != self.applied_visible {
+            window.set_visible(visible);
+            self.applied_visible = visible;
+            if visible {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.mark_dirty();
+                }
+                window.request_redraw();
+                self.next_hittest_poll = now;
+            }
         }
     }
 
@@ -532,6 +645,7 @@ impl OverlayApp {
                 | IpcMessage::OpenOnboarding { .. }
                 | IpcMessage::PomodoroSync { .. }
                 | IpcMessage::TogglePomodoro
+                | IpcMessage::HotkeyStatus { .. }
                 | IpcMessage::Ping => {}
             }
         }
@@ -545,6 +659,9 @@ impl OverlayApp {
                 let _ = profile;
                 self.needs_onboarding = false;
             }
+            let preset = self.storage.load_toggle_hotkey().unwrap_or_default();
+            self.apply_hotkey(preset);
+            self.apply_visibility(now);
         }
     }
 
@@ -555,7 +672,8 @@ impl OverlayApp {
         };
 
         match action {
-            TrayAction::OpenDashboard => self.open_popover(DashboardTab::Pomodoro),
+            TrayAction::OpenDashboard => self.open_popover(DashboardTab::ScreenTime),
+            TrayAction::ToggleVisibility => self.toggle_visibility(now),
             TrayAction::TogglePomodoro => self.handle_pomodoro_command(PomodoroCommand::Toggle),
             TrayAction::ToggleSleep => {
                 self.pet.toggle_manual_sleep();
@@ -606,13 +724,10 @@ impl OverlayApp {
             self.pet_ctx.continuous_active_secs = self.continuous_active_secs;
 
             let should_hide = self.settings.hide_in_fullscreen && status.is_fullscreen;
-            if should_hide != self.is_hidden_fullscreen {
-                self.is_hidden_fullscreen = should_hide;
-                if let Some(window) = self.window.as_ref() {
-                    window.set_visible(!should_hide);
-                }
-            }
+            self.visibility.update_fullscreen(should_hide);
         }
+        // Preserve HWND_TOPMOST while visible and apply hide/summon transitions.
+        self.apply_visibility(now);
 
         if now.saturating_duration_since(self.last_reminder_check) >= REMINDER_CHECK_INTERVAL {
             self.last_reminder_check = now;
@@ -647,7 +762,7 @@ impl OverlayApp {
     }
 
     fn update_pet_pose(&mut self, now: Instant) {
-        if self.is_hidden_fullscreen {
+        if !self.visibility.is_visible() {
             return;
         }
 
@@ -705,14 +820,21 @@ impl OverlayApp {
         match self.drag.on_release(now, window_pos, win_w, win_h, area) {
             ReleaseOutcome::None => {}
             ReleaseOutcome::Click => {
-                if self.needs_onboarding {
-                    self.onboarding_opened = true;
-                    self.open_onboarding();
-                } else if self.popover_open_tab.is_some() {
-                    self.close_popover();
-                } else {
-                    let _ = (lx, ly);
-                    self.open_popover(DashboardTab::Pomodoro);
+                let pill_hit = self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|renderer| renderer.pill().hit(lx, ly));
+                match pet_click_action(
+                    self.needs_onboarding,
+                    pill_hit,
+                    self.popover_open_tab.is_some(),
+                ) {
+                    PetClick::Onboarding => {
+                        self.onboarding_opened = true;
+                        self.open_onboarding();
+                    }
+                    PetClick::ClosePopover => self.close_popover(),
+                    PetClick::OpenTab(tab) => self.open_popover(tab),
                 }
             }
             ReleaseOutcome::DoubleClick => {
@@ -741,12 +863,19 @@ impl OverlayApp {
     }
 
     fn shutdown(&mut self) {
+        self.hotkey.stop();
         let _ = self.usage_tracker.flush(&self.storage);
         let _ = send_ipc_message(UI_PIPE_NAME, &IpcMessage::ClosePopover);
     }
 }
 
-impl ApplicationHandler for OverlayApp {
+impl ApplicationHandler<UserEvent> for OverlayApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::ToggleHotkey => self.toggle_visibility(Instant::now()),
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -803,6 +932,7 @@ impl ApplicationHandler for OverlayApp {
         self.window = Some(win);
         self.surface = Some(surface);
         self.renderer = Some(renderer);
+        self.apply_visibility(Instant::now());
         self.render_frame();
         // Poll real global cursor position instead of stale (0.0, 0.0) so we never
         // deadlock on WS_EX_TRANSPARENT right at launch.
@@ -940,19 +1070,39 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let event_loop = match EventLoop::new() {
+    let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(err) => {
             eprintln!("dexlet-overlay: failed to initialize event loop: {err}");
             return std::process::ExitCode::FAILURE;
         }
     };
+    let proxy = event_loop.create_proxy();
 
-    let mut app = OverlayApp::new(storage);
+    let mut app = OverlayApp::new(storage, proxy);
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("dexlet-overlay: event loop exited with error: {err}");
         return std::process::ExitCode::FAILURE;
     }
     app.shutdown();
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pet_click_routes_mini_pill_to_focus_and_plain_click_to_stats() {
+        assert_eq!(
+            pet_click_action(false, false, false),
+            PetClick::OpenTab(DashboardTab::ScreenTime)
+        );
+        assert_eq!(
+            pet_click_action(false, true, false),
+            PetClick::OpenTab(DashboardTab::Pomodoro)
+        );
+        assert_eq!(pet_click_action(true, false, false), PetClick::Onboarding);
+        assert_eq!(pet_click_action(false, false, true), PetClick::ClosePopover);
+    }
 }

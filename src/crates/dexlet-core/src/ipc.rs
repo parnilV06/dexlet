@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
-use crate::models::{DashboardTab, PetReaction, PomodoroCommand};
+use crate::models::{DashboardTab, PetReaction, PomodoroCommand, ToggleHotkey};
 use crate::pomodoro::PomodoroPhase;
 
 /// Maximum allowed NDJSON frame size in bytes (16 KB per `docs/TRD.md`).
@@ -73,6 +73,11 @@ pub enum IpcMessage {
     },
     /// Ask the popover to start, pause, or resume Focus.
     TogglePomodoro,
+    /// Report whether the global show/hide hotkey is registered.
+    HotkeyStatus {
+        preset: ToggleHotkey,
+        registered: bool,
+    },
     /// Lightweight liveness probe.
     Ping,
 }
@@ -491,6 +496,10 @@ mod tests {
                 work_h: 1032,
             },
             IpcMessage::TogglePomodoro,
+            IpcMessage::HotkeyStatus {
+                preset: ToggleHotkey::CtrlAltD,
+                registered: true,
+            },
             IpcMessage::Ping,
         ];
 

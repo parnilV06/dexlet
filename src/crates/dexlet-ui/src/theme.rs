@@ -18,8 +18,9 @@ pub const fn rgba_color(c: [u8; 4]) -> Color {
 /// Midnight Abyss (`#061826`) core token.
 pub const MIDNIGHT: Color = rgba_color(MIDNIGHT_ABYSS);
 
-/// Deep translucent glass panel fill (`#08131E` at 90 %).
-pub const GLASS: Color = Color::hex(0x08131E).alpha(0.90);
+/// Deep glass panel fill (`#08131E` at 95 %): softly tinted but opaque enough
+/// that text-heavy apps behind the popover never bleed through.
+pub const GLASS: Color = Color::hex(0x08131E).alpha(0.95);
 
 /// Lighter top layer inside the glass panel for subtle depth.
 pub const GLASS_SOFT: Color = Color::hex(0x0E2130).alpha(0.55);
@@ -29,6 +30,9 @@ pub const RIM: Color = Color::hex(0xCBEFEB).alpha(0.10);
 
 /// Soft tonal row fill on glass.
 pub const ROW_TINT: Color = Color::hex(0xFFFFFF).alpha(0.045);
+
+/// Slightly brighter tonal row fill while hovered.
+pub const ROW_TINT_HOVER: Color = Color::hex(0xFFFFFF).alpha(0.085);
 
 /// Aurora Mint (`#2AEAB9`) — reserved for progress, primary CTA, checks, pet.
 pub const MINT: Color = rgba_color(AURORA_MINT);

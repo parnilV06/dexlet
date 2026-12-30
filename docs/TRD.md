@@ -13,7 +13,7 @@
 Dexlet is engineered as a **3-crate Cargo workspace** written in pure Rust (2021 edition, stable toolchain). The system enforces a strict **zero-GPU, zero-WebView, local-first** technical boundary and a **non-negotiable UI split**:
 
 * `dexlet-core` (`lib`): Shared domain logic, SQLite WAL persistence, OS activity tracking (excluding `dexlet-overlay.exe` / `dexlet-ui.exe`), Pomodoro/reminder engines, and dual-pipe IPC protocol definitions.
-* `dexlet-overlay` (`bin`): Persistent, lightweight resident process built with **`winit` + `softbuffer` + `tiny-skia`** hosting the transparent always-on-top mascot window, live Focus mini-pill, resident `PomodoroEngine`, multi-monitor anchoring, system tray icon, single-instance `WakePet` guard, and local IPC server (`\\.\pipe\dexlet-ipc`).
+* `dexlet-overlay` (`bin`): Persistent, lightweight resident process built with **`winit` + `softbuffer` + `tiny-skia`** hosting the transparent always-on-top mascot window, live Focus mini-pill, resident `PomodoroEngine`, multi-monitor anchoring, system tray icon, single-instance `WakePet` guard, the global show/hide hotkey on a dedicated Win32 message thread, the visibility state machine, and local IPC server (`\\.\pipe\dexlet-ipc`).
 * `dexlet-ui` (`bin`): On-demand, CPU-rendered **pet-attached glass popover** built with **`cpui` + `cpui-icons`** (native font shaping, clipboard/selection/IME, built-in widgets). Borderless, transparent, always-on-top, skip-taskbar, non-resizable `392 × 552` window, spawned by `dexlet-overlay` and terminated completely upon dismissal to guarantee `0 MB` idle popover memory.
 
 ---
@@ -62,7 +62,7 @@ Brand tokens live in `dexlet-core::palette`:
 | `AURORA_MINT` | `#2AEAB9` | `(42, 234, 185, 255)` | Outer hexagon body, visor eyes, smile, antennae outline, progress arcs/rings, single primary CTA, active checks |
 | `ICE_MINT_MIST` | `#CBEFEB` | `(203, 239, 235, 255)` | Eye square highlights, primary typography, hairline rim tint |
 
-Popover glass tints (`GLASS`, `GLASS_SOFT`, `ROW_TINT`, `RIM`, `TRACK`, `SLATE_TEXT`, `MUTED_SLATE`, `DANGER`) are derived in `dexlet-ui::theme` and specified in `docs/UI-REDESIGN.md`. Do not reintroduce heavy nested teal borders or competing solid-mint buttons.
+Popover glass tints (`GLASS` `#08131E` at 95 % opacity, `GLASS_SOFT`, `ROW_TINT`, `ROW_TINT_HOVER`, `RIM`, `TRACK`, `SLATE_TEXT`, `MUTED_SLATE`, `DANGER`) are derived in `dexlet-ui::theme` and specified in `docs/UI-REDESIGN.md`. The 95 % base keeps the panel softly tinted while preventing background text from bleeding through. Do not reintroduce heavy nested teal borders, competing solid-mint buttons, or dim mint disabled buttons.
 
 ### 3.2 CPU Rendering & Frame Pacing Rules
 * **Event-Driven Redraws:** `dexlet-overlay` MUST NOT run a continuous 60 FPS spin-loop. Frames are rasterized and presented via `softbuffer` **only** when a dirty flag is set (state change, blink tick, cursor glance delta, hover change, mini-pill change, or drag movement).
@@ -109,9 +109,21 @@ All OS-specific activity tracking calls MUST be isolated behind the `PlatformTra
    * Borderless transparent always-on-top overlay window with `with_skip_taskbar(true)` and per-pixel alpha hit-test (`alpha >= 16` with `3.0` logical px padding) plus mini-pill / drag overrides. Clicking transparent overlay areas passes through to desktop/apps; clicking the mascot or mini-pill works on the first click at every DPI.
 5. **Multi-Monitor Work Areas:**
    * `EnumDisplayMonitors` + `GetMonitorInfoW` enumerate all active monitor `rcWork` rectangles; the work area containing the pet's centre is used for snapping, clamping, and popover placement, falling back to the primary monitor only when needed.
-6. **Fullscreen Auto-Hide Detection:**
-   * Compare foreground window rect (`GetWindowRect`) against the monitor bounds (`MonitorFromWindow` + `GetMonitorInfoW`), excluding desktop shell windows (`Progman`, `WorkerW`).
-7. **GUI Subsystem & Packaging Polish:**
+6. **Fullscreen Auto-Hide Detection (strict classifier):**
+   * `FullscreenWindowInfo` + `is_true_fullscreen` live in `dexlet-core::platform` as pure, tested logic; `win32.rs` gathers the facts.
+   * Reject taskbar/shell windows (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman`, `WorkerW`) and Dexlet's own process/executables (`GetCurrentProcessId`, `dexlet-overlay.exe`, `dexlet-ui.exe`).
+   * Require the foreground window rect (`GetWindowRect`) to cover the whole monitor (`MonitorFromWindow` + `GetMonitorInfoW` `rcMonitor`).
+   * Reject maximized windows (`IsZoomed`) and windows with `WS_CAPTION` or `WS_THICKFRAME` (`GetWindowLongPtrW(hwnd, GWL_STYLE)`), so maximized or borderless desktop apps (Chrome, VS Code, Electron/PWAs such as Gemini, Discord) never hide Dexlet.
+   * Accept exclusive D3D fullscreen (`SHQueryUserNotificationState` → `QUNS_RUNNING_D3D_FULL_SCREEN`) once it covers the monitor; accept `QUNS_BUSY` / borderless full-monitor windows (F11 / video fullscreen) only when the style checks above pass.
+   * The user's `hide_in_fullscreen` setting still gates this check.
+7. **Global Show/Hide Hotkey & Always-on-Top Keep-Alive:**
+   * Register the configured `toggle_hotkey` (default `Ctrl+Alt+D`) with `RegisterHotKey(NULL, id, mods, vk)` on a dedicated lightweight Win32 message thread that pumps `GetMessageW` for `WM_HOTKEY` and forwards each press to the overlay's `winit` `EventLoopProxy<UserEvent>`; do not rely on `winit` receiving `WM_HOTKEY`.
+   * Stop cleanly with `PostThreadMessageW(WM_QUIT)` and `UnregisterHotKey` on exit or preset change. A failed `RegisterHotKey` never panics; the overlay reports `IpcMessage::HotkeyStatus { preset, registered }` so Settings can show a subtle note.
+   * While Dexlet is visible, re-assert `HWND_TOPMOST` via `SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)` so normal apps cannot push it behind them without stealing keyboard focus.
+8. **Visibility State Machine:**
+   * `VisibilityState { manual_hidden, summoned_over_fullscreen, fullscreen_detected }` in `dexlet-overlay/src/visibility.rs`; effective visibility is `!manual_hidden && (!fullscreen_detected || summoned_over_fullscreen)`.
+   * Hotkey or tray toggle: visible → hide (`manual_hidden = true`, collapse popover, engines keep running); hidden → show on top (`manual_hidden = false`, `summoned_over_fullscreen = fullscreen_detected`). Leaving fullscreen clears `summoned_over_fullscreen`.
+9. **GUI Subsystem & Packaging Polish:**
    * `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` on both binaries so release builds launch without a console window.
    * Procedural multi-resolution `.ico` (`16×16`, `32×32`, `48×48`, `256×256`) generated in `build.rs` and embedded via `winresource` alongside `ProductName`, `FileDescription`, and `ProductVersion`.
    * Optional Windows login autostart toggle (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `"Dexlet"` → sibling `dexlet-overlay.exe`).
@@ -124,9 +136,9 @@ All OS-specific activity tracking calls MUST be isolated behind the `PlatformTra
 
 * **Overlay Pipe (`DEFAULT_PIPE_NAME`):** `\\.\pipe\dexlet-ipc` (Unix: `/tmp/dexlet-ipc.sock`)
   * Receives: `TriggerReaction`, `PomodoroCommand`, `SettingsUpdated`, `ClosePopover`, `WakePet`, `Ping` (and legacy `FocusTab`).
-  * Sends to the popover: `PomodoroSync` (phase, remaining_secs, is_running, completed_blocks) at most twice a second while open and immediately after commands.
+  * Sends to the popover: `PomodoroSync` (phase, remaining_secs, is_running, completed_blocks) at most twice a second while open and immediately after commands, plus `HotkeyStatus { preset, registered }` when the popover opens and whenever the shortcut changes.
 * **Popover Pipe (`UI_PIPE_NAME`):** `\\.\pipe\dexlet-ui-ipc` (Unix: `/tmp/dexlet-ui-ipc.sock`)
-  * Receives: `OpenPopover { tab, dx, dy, work_w, work_h }`, `OpenOnboarding { dx, dy, work_w, work_h }`, `ClosePopover`, `FocusTab`, `PomodoroSync`, `TogglePomodoro`.
+  * Receives: `OpenPopover { tab, dx, dy, work_w, work_h }`, `OpenOnboarding { dx, dy, work_w, work_h }`, `ClosePopover`, `FocusTab`, `PomodoroSync`, `TogglePomodoro`, `HotkeyStatus { preset, registered }`.
 * **Framing:** Newline-delimited JSON (`NDJSON`), UTF-8 encoded, max message size `16,384` bytes (`16 KB`), tagged `{"type":"...","payload":{...}}`.
 * **Resilience:** Windows client retries once via `WaitNamedPipeW(..., 250)` on `ERROR_PIPE_BUSY`; server reuses a single pipe handle across clients to avoid busy gaps; callers fail gracefully if the peer is closed.
 * **Single-Instance Guard (`dexlet-overlay`):** On startup before creating the window or binding `DEFAULT_PIPE_NAME`, probes with `send_ipc_message(DEFAULT_PIPE_NAME, &IpcMessage::WakePet)`. If reachable, exits cleanly with `ExitCode::SUCCESS`.
