@@ -26,6 +26,10 @@ fn embed_windows_resources() -> Result<(), Box<dyn std::error::Error>> {
         "Dexlet — On-Demand Local-First Productivity Dashboard",
     );
     res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
+    res.set("FileVersion", env!("CARGO_PKG_VERSION"));
+    res.set("OriginalFilename", "dexlet-ui.exe");
+    res.set("CompanyName", "Dexlet");
+    res.set("LegalCopyright", "Copyright 2026 Parnil Vyawahare");
     res.compile()?;
     Ok(())
 }

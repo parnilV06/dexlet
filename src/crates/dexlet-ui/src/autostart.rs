@@ -1,10 +1,35 @@
 //! Windows login autostart toggle (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+//!
+//! When running inside a packaged MSIX container (detected via
+//! `GetCurrentPackageFullName`), startup registration is managed declaratively
+//! by Windows through `windows.startupTask` in `AppxManifest.xml`, so raw
+//! registry writes pointing into `WindowsApps` are skipped cleanly.
 
 use dexlet_core::CoreResult;
 
+/// Returns `true` if the current process has a Windows package identity (MSIX).
+#[cfg(windows)]
+pub fn is_packaged_msix() -> bool {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+
+    let mut len: u32 = 0;
+    // SAFETY: passing null buffer with `len = 0` queries whether package identity
+    // exists (`ERROR_INSUFFICIENT_BUFFER` if packaged, `APPMODEL_ERROR_NO_PACKAGE` otherwise).
+    let status = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+    status == ERROR_INSUFFICIENT_BUFFER
+}
+
 /// Query whether the `"Dexlet"` autostart registry entry currently exists.
+///
+/// Always returns `false` when packaged as MSIX (startup is controlled via
+/// Windows Settings › Apps › Startup).
 #[cfg(windows)]
 pub fn is_autostart_enabled() -> bool {
+    if is_packaged_msix() {
+        return false;
+    }
+
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     };
@@ -39,8 +64,15 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 /// Enable or disable Windows login autostart for the sibling `dexlet-overlay.exe`.
+///
+/// For MSIX packages, startup is managed via the manifest `windows.startupTask`
+/// declaration and Windows Settings, so this call is a safe no-op.
 #[cfg(windows)]
 pub fn set_autostart_enabled(enabled: bool) -> CoreResult<()> {
+    if is_packaged_msix() {
+        return Ok(());
+    }
+
     use dexlet_core::CoreError;
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
@@ -123,6 +155,12 @@ fn sibling_overlay_path() -> CoreResult<std::path::PathBuf> {
 #[cfg(windows)]
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Non-Windows no-op fallback.
+#[cfg(not(windows))]
+pub fn is_packaged_msix() -> bool {
+    false
 }
 
 /// Non-Windows no-op fallback.

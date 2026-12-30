@@ -6,6 +6,23 @@
 *.db-wal
 *.db-shm
 
+# Packaging / release outputs
+dist/
+packaging/windows/stage/
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.pfx
+*.cer
+
+# Node / website artifacts
+**/node_modules/
+website/out/
+website/.next/
+website/*.log
+website/tsconfig.tsbuildinfo
+
 # Environment / secrets
 .env
 .env.*

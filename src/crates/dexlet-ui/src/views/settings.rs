@@ -354,16 +354,23 @@ pub fn show_settings(
                     }
                 });
 
+                let is_msix = crate::autostart::is_packaged_msix();
                 let mut auto = autostart_enabled;
-                switch_row(ui, "Start with Windows", None, |ui| {
-                    if ui
-                        .switch(&mut auto, "")
-                        .aria_label("Start with Windows")
-                        .changed()
-                    {
-                        action = Some(SettingsAction::ToggleAutostart(auto));
-                    }
-                });
+                switch_row(
+                    ui,
+                    "Start with Windows",
+                    is_msix.then_some("Managed in Windows Settings › Apps › Startup"),
+                    |ui| {
+                        if !is_msix
+                            && ui
+                                .switch(&mut auto, "")
+                                .aria_label("Start with Windows")
+                                .changed()
+                        {
+                            action = Some(SettingsAction::ToggleAutostart(auto));
+                        }
+                    },
+                );
             });
 
             // ── Preview ────────────────────────────────────────────────────

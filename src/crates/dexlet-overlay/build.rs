@@ -26,6 +26,10 @@ fn embed_windows_resources() -> Result<(), Box<dyn std::error::Error>> {
         "Dexlet — Lightweight Local-First Desktop Companion Overlay",
     );
     res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
+    res.set("FileVersion", env!("CARGO_PKG_VERSION"));
+    res.set("OriginalFilename", "dexlet-overlay.exe");
+    res.set("CompanyName", "Dexlet");
+    res.set("LegalCopyright", "Copyright 2026 Parnil Vyawahare");
     res.compile()?;
     Ok(())
 }

@@ -377,7 +377,7 @@ mod tests {
             assert_eq!(wav.len(), 44 + data_len);
 
             let mut max_abs = 0i32;
-            for chunk in wav[44..].chunks_exact(2) {
+            for chunk in wav[44..].as_chunks::<2>().0 {
                 let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
                 max_abs = max_abs.max(i32::from(sample).abs());
             }
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn zero_volume_produces_silence_and_guards_block_passive_cues() {
         let silent = synthesize_wav(SoundCue::TaskComplete, 0);
-        for chunk in silent[44..].chunks_exact(2) {
+        for chunk in silent[44..].as_chunks::<2>().0 {
             assert_eq!(i16::from_le_bytes([chunk[0], chunk[1]]), 0);
         }
 
