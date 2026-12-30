@@ -24,23 +24,22 @@ export const SITE_CONFIG = {
   // Leaving this empty shows a clean "Coming soon — placeholder link" state.
   microsoftStoreUrl: "",
 
-  // TODO: Paste your direct Windows 11 x64 installer / portable ZIP release URL.
-  // Leaving this empty shows a clean placeholder notice instead of dead-ending.
-  directExeUrl: "",
+  // Direct GitHub Releases download link (latest release installer & portable ZIP).
+  directExeUrl: "https://github.com/parnilV06/dexlet/releases/latest",
 
   // Release & technical metadata (verified against repo src/ and README.md)
-  appVersion: "v0.1.0",
+  appVersion: "v1.0.0",
   displayVersion: "v1.0.0",
   overlayBinaryName: "dexlet-overlay.exe",
-  overlaySizeMb: "2.26 MB",
+  overlaySizeMb: "2.29 MiB",
   uiBinaryName: "dexlet-ui.exe",
-  uiSizeMb: "4.46 MB",
-  combinedSizeMb: "~6.72 MB",
-  testCount: 110,
+  uiSizeMb: "4.53 MiB",
+  combinedSizeMb: "~6.82 MiB",
+  testCount: 114,
   msrv: "1.89+",
   targetOs: "Windows 11 x64",
-  license: "MIT OR Apache-2.0",
-  cargoLicense: "MIT OR Apache-2.0",
+  license: "Apache-2.0",
+  cargoLicense: "Apache-2.0",
   dbPathWindows: "%LOCALAPPDATA%\\Dexlet\\dexlet.db",
 
   // Commands

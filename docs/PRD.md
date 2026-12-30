@@ -1,8 +1,9 @@
 # Product Requirements Document (PRD) — Dexlet (V1)
 
-- **Document Version:** 1.2.0
-- **Status:** Source of Truth (Locked for V1)
+- **Document Version:** 1.3.0
+- **Status:** v1.0.0 Launch Ready (Locked for V1)
 - **Product Name:** Dexlet
+- **License:** Apache-2.0
 - **Primary Target Platform (V1):** Windows 11 (x86_64)
 - **Architecture Paradigm:** Local-first, native Rust, 100% CPU-rendered 2D vector UI
 

@@ -28,7 +28,7 @@ const INITIAL_NOTES: NoteItem[] = [
     id: 1,
     title: "Release Notes",
     updated: "Just now",
-    body: "Verified 2.26 MB overlay binary and 0% GPU utilization on Windows 11.",
+    body: "Verified 2.29 MiB overlay binary and 0% GPU utilization on Windows 11.",
   },
   {
     id: 2,

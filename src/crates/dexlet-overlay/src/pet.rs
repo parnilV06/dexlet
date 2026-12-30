@@ -709,7 +709,7 @@ impl PetStateMachine {
         if late_night
             && self.personality != PetPersonality::Serious
             && matches!(chosen, MicroAnim::SparkPulse | MicroAnim::CuriousGlance)
-            && self.next_rand() % 2 == 0
+            && self.next_rand().is_multiple_of(2)
             && self.last_micro != Some(MicroAnim::CheekBlush)
         {
             chosen = MicroAnim::CheekBlush;

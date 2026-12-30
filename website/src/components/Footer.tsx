@@ -25,6 +25,9 @@ export function Footer() {
         >
           GitHub
         </a>
+        <Link href="/privacy/" className="transition hover:text-[#CBEFEB]">
+          Privacy
+        </Link>
       </div>
       <p>
         Dexlet &middot; Built in Rust &middot; Zero GPU &middot; Local-first &middot;{" "}

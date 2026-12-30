@@ -251,7 +251,7 @@ impl RoamState {
             if !guards.can_start() {
                 return None;
             }
-            let due = self.next_at.map_or(true, |at| now >= at);
+            let due = self.next_at.is_none_or(|at| now >= at);
             if !due {
                 return None;
             }
@@ -431,7 +431,7 @@ pub fn lap_plan(home: (i32, i32), win_size: (i32, i32), area: WorkArea, rand: u6
         max_x
     } else if home_center > area_center {
         min_x
-    } else if rand % 2 == 0 {
+    } else if rand.is_multiple_of(2) {
         max_x
     } else {
         min_x

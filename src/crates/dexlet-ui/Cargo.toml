@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Zero-GPU pet-attached glass popover dashboard for Dexlet built with cpui."
 
 [dependencies]
 chrono.workspace = true
@@ -14,6 +17,7 @@ dexlet-core.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Registry",
 ] }
 

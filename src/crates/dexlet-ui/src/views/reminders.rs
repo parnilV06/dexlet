@@ -95,7 +95,7 @@ pub fn repeat_index_for_rule(rule: Option<&str>) -> u8 {
 
 /// Custom `Every` fields `(value, unit)` for an interval in minutes.
 pub fn interval_fields_for_minutes(mins: u32) -> (String, IntervalUnit) {
-    if mins >= 60 && mins % 60 == 0 {
+    if mins >= 60 && mins.is_multiple_of(60) {
         ((mins / 60).to_string(), IntervalUnit::Hours)
     } else {
         (mins.max(1).to_string(), IntervalUnit::Minutes)

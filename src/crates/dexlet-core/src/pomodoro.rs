@@ -227,7 +227,7 @@ impl PomodoroEngine {
         let next_phase = match completed_phase {
             PomodoroPhase::Focus => {
                 self.completed_focus_blocks = self.completed_focus_blocks.saturating_add(1);
-                if self.completed_focus_blocks % 4 == 0 {
+                if self.completed_focus_blocks.is_multiple_of(4) {
                     let planned = Duration::from_secs(settings.pomodoro_long_break_secs.max(1));
                     self.begin_phase(PomodoroPhase::LongBreak, planned, now, storage)?;
                     PomodoroPhase::LongBreak
