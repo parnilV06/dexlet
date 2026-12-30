@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/dexlet-banner.svg" alt="Dexlet — Your quiet Windows 11 desktop companion" width="820" />
+<img src="assets/dexlet-banner.png" alt="Dexlet — Your quiet Windows 11 desktop companion" width="820" />
 
 <br /><br />
 
@@ -30,27 +30,20 @@ The pet *is* the interface — click Dexlet and a borderless dark-glass popover 
 
 ---
 
-<!--
-  LAUNCH SHOWCASE: Drop real Windows 11 captures in assets/ (see assets/README.md)
-  and uncomment the table below before tagging v1.0.0.
-
 <p align="center">
   <img src="assets/hero-demo.gif" alt="Dexlet glass popover, Focus timer, and Ctrl+Alt+D demo" width="760" />
 </p>
 
-<table>
+<table align="center">
   <tr>
-    <td align="center"><img src="assets/popover-stats.png" alt="Screen Time Stats" width="320" /><br /><sub>Screen Time &amp; Coding Share</sub></td>
-    <td align="center"><img src="assets/focus-headphones.png" alt="Focus studio headphones and mini-pill" width="320" /><br /><sub>Focus Mode &amp; Studio Headphones</sub></td>
+    <td align="center"><img src="assets/popover-stats.png" alt="Dexlet Screen Time Stats popover showing Today and Coding Share ring" width="340" /><br /><sub>Screen Time &amp; Coding Share</sub></td>
+    <td align="center"><img src="assets/focus-headphones.png" alt="Dexlet wearing redesigned Focus studio headphones with live mini-pill" width="340" /><br /><sub>Focus Mode &amp; Studio Headphones</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="assets/reminder-toast.png" alt="Reminder toast pill" width="320" /><br /><sub>Non-Intrusive Reminder Toasts</sub></td>
-    <td align="center"><img src="assets/popover-notes-reminders.png" alt="Notes and Reminders" width="320" /><br /><sub>Notes List↔Editor &amp; 3-Mode Reminders</sub></td>
+    <td align="center"><img src="assets/reminder-toast.png" alt="Dexlet non-intrusive reminder toast pill above mascot" width="340" /><br /><sub>Non-Intrusive Reminder Toasts</sub></td>
+    <td align="center"><img src="assets/popover-notes-reminders.png" alt="Dexlet Notes List-Editor and 3-Mode Reminders composer" width="340" /><br /><sub>Notes List↔Editor &amp; 3-Mode Reminders</sub></td>
   </tr>
 </table>
--->
-
-> **Preview captures coming with `v1.0.0` release** — see [`assets/README.md`](assets/README.md) for the launch capture checklist.
 
 ---
 
@@ -62,8 +55,10 @@ Most desktop companions ship a bundled Chromium browser or spin up a 3D GPU pipe
 | :--- | :--- | :--- |
 | **`dexlet-overlay.exe` (resident)** | **`2.29 MiB`** (`2,398,208` bytes, stripped LTO) | 120–250 MB bundle |
 | **`dexlet-ui.exe` (on-demand popover)** | **`4.53 MiB`** (`4,752,896` bytes, `0 MB` when closed) | Always resident |
-| **GPU / WebView2 / Electron** | **`0%` — pure CPU** (`tiny-skia` + `softbuffer` + `cpui`) | WebView2 / Chromium GPU process |
-| **Idle CPU / Resident RAM** | TBD (measure on Windows 11) | Continuous compositor wakeups |
+| **Idle RAM (Memory)** | **`6.3 MB`** (resident `dexlet-overlay.exe`, `dexlet-ui.exe` closed) | 150–400 MB+ |
+| **Idle CPU** | **`0.1%`** (measured in Windows 11 Task Manager) | Continuous compositor wakeups |
+| **Disk / Network** | **`0 MB/s` · `0 Mbps`** (100% offline, zero network calls) | Background sync / telemetry |
+| **GPU / WebView2 / Electron** | **`0%`** (pure CPU rendering; zero GPU/DirectX/WebView deps) | WebView2 / Chromium GPU process |
 | **Storage & Sync** | **100% local SQLite WAL** (`%LOCALAPPDATA%\Dexlet\dexlet.db`) | Cloud account / background sync |
 | **Network & Telemetry** | **Zero** — no HTTP client, no ads, no analytics | Often phoning home |
 

@@ -1,13 +1,13 @@
-# Release Showcase Assets Checklist
+# Release Showcase Assets
 
-Vector branding ready for launch:
+Branding & launch captures committed in `assets/`:
 - `dexlet-logo.svg` — Aurora Mint hexagon mascot mark
-- `dexlet-banner.svg` — README hero banner (`960×260`)
+- `dexlet-banner.png` — README hero banner
 
-Drop these real Windows 11 captures here before publishing `v1.0.0` (then uncomment the `<img>` showcase block in `README.md`):
+Windows 11 captures wired into `README.md`:
 
-- [ ] `hero-demo.gif` — Short loop (`~1280×720` or `960×540`) clicking Dexlet, opening the glass popover, starting Focus, and toggling `Ctrl+Alt+D`
-- [ ] `popover-stats.png` — Screen Time popover showing `Today` / `7 Days`, Coding Share ring, and Top Apps
-- [ ] `focus-headphones.png` — Close-up of Dexlet wearing the redesigned studio Focus headphones with the live `24:55` mini-pill above it
-- [ ] `reminder-toast.png` — Water or Break reminder toast pill with `Done` / `+5m` / `×` above Dexlet
-- [ ] `popover-notes-reminders.png` — Side-by-side capture of Notes List↔Editor and 3-mode Reminders composer
+- [x] `hero-demo.gif` — Clicking Dexlet, opening the glass popover, starting Focus, and toggling `Ctrl+Alt+D`
+- [x] `popover-stats.png` — Screen Time popover showing `Today` / `7 Days`, Coding Share ring, and Top Apps
+- [x] `focus-headphones.png` — Close-up of Dexlet wearing the redesigned studio Focus headphones with the live mini-pill
+- [x] `reminder-toast.png` — Water or Break reminder toast pill with `Done` / `+5m` / `×` above Dexlet
+- [x] `popover-notes-reminders.png` — Notes List↔Editor and 3-mode Reminders composer

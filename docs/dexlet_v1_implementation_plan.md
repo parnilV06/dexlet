@@ -50,5 +50,5 @@
 ## Remaining Post-Code Launch Items
 
 1. **Live Windows 11 validation:** Verify popover anchoring, click-through, keyboard input, and DPI scaling on physical 100% / 125% / 150% displays and a multi-monitor setup.
-2. **Formal performance profiling:** Measure release `dexlet-overlay.exe` steady-state RSS (`< 15 MB`), `0%` GPU engine, `< 0.5%` idle CPU, and `dexlet-ui.exe` cold start (`< 100 ms`).
+2. **Idle footprint (measured on Windows 11 Task Manager, `dexlet-ui.exe` closed):** **`6.3 MB` RAM**, **`0.1%` CPU**, **`0 MB/s` disk**, **`0 Mbps` network**, **`0%` GPU**. Cold-start timing for `dexlet-ui.exe` (`< 100 ms`) remains optional post-launch profiling.
 3. **Store & release publishing:** Drop real captures into `assets/`, replace Partner Center identity placeholders in `packaging/windows/AppxManifest.xml`, run `pack-msix.ps1` + WACK, publish `website/` (`/privacy`), and push tag `v1.0.0`.
