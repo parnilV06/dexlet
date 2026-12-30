@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap desktop rescap">
+
+  <!--
+    IMPORTANT: Replace BOTH placeholder attributes below with the exact values
+    assigned to your reserved app in Microsoft Partner Center before running
+    pack-msix.ps1 for Store submission.
+  -->
+  <Identity
+    Name="REPLACE_WITH_PARTNER_CENTER_IDENTITY"
+    Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER"
+    Version="1.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Dexlet</DisplayName>
+    <PublisherDisplayName>Parnil Vyawahare</PublisherDisplayName>
+    <Logo>assets\StoreLogo.png</Logo>
+    <Description>A lightweight, local-first, zero-GPU desktop companion for Windows 11 built in pure Rust.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+      Name="Windows.Desktop"
+      MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="Dexlet"
+      Executable="dexlet-overlay.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Dexlet"
+        Description="Quiet, local-first desktop companion with Focus timer, tasks, notes, reminders, and screen time."
+        BackgroundColor="#061826"
+        Square150x150Logo="assets\Square150x150Logo.png"
+        Square44x44Logo="assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          Wide310x150Logo="assets\Wide310x150Logo.png"
+          Square310x310Logo="assets\Square310x310Logo.png"
+          ShortName="Dexlet">
+          <uap:ShowNameOnTiles>
+            <uap:ShowOn Tile="square150x150Logo" />
+            <uap:ShowOn Tile="wide310x150Logo" />
+            <uap:ShowOn Tile="square310x310Logo" />
+          </uap:ShowNameOnTiles>
+        </uap:DefaultTile>
+        <uap:SplashScreen Image="assets\SplashScreen.png" BackgroundColor="#061826" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <!--
+          Optional Windows startup registration managed by Windows Settings › Apps › Startup.
+          dexlet-ui detects MSIX identity via GetCurrentPackageFullName and defers autostart
+          control to Windows rather than writing raw HKCU\...\Run registry keys.
+        -->
+        <desktop:Extension Category="windows.startupTask" Executable="dexlet-overlay.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask
+            TaskId="DexletStartupTask"
+            Enabled="false"
+            DisplayName="Dexlet Desktop Companion" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <!--
+    Zero network access: internetClient is intentionally OMITTED.
+    runFullTrust is required for the transparent always-on-top Win32 overlay,
+    global hotkey registration, local named-pipe IPC, and active-window tracking.
+  -->
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

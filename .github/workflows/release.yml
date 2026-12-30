@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to package (e.g., v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag_name }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          if (-not $tag) { $tag = "v1.0.0" }
+          $version = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Packaging Dexlet tag=$tag version=$version"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+
+      - name: Verify formatting
+        working-directory: src
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        working-directory: src
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        working-directory: src
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        working-directory: src
+        run: cargo build --release --workspace
+
+      - name: Build portable ZIP
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path "dist\portable" | Out-Null
+          Copy-Item "src\target\release\dexlet-overlay.exe" "dist\portable\"
+          Copy-Item "src\target\release\dexlet-ui.exe" "dist\portable\"
+          Copy-Item "LICENSE","NOTICE","README.md","PRIVACY.md" "dist\portable\"
+          $zipPath = "dist\dexlet-$tag-windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "dist\portable\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          Remove-Item -Recurse -Force "dist\portable"
+
+      - name: Install Inno Setup and compile installer
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 7\ISCC.exe",
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+
+          if (-not $iscc) {
+            throw "Could not locate ISCC.exe after installing Inno Setup."
+          }
+
+          Write-Host "Using Inno Setup compiler: $iscc"
+          & $iscc "/DMyAppVersion=$version" "packaging\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path "dist" -File | Where-Object { $_.Name -like "*.zip" -or $_.Name -like "*.exe" } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "dist") "SHA256SUMS.txt"), $lines, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Create draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Dexlet ${{ steps.meta.outputs.tag }}
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/dexlet-${{ steps.meta.outputs.tag }}-windows-x64.zip
+            dist/Dexlet-Setup-${{ steps.meta.outputs.version }}-x64.exe
+            dist/SHA256SUMS.txt
+
+      - name: Upload workflow artifacts (dry-run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dexlet-windows-release-${{ steps.meta.outputs.tag }}
+          path: dist/*
