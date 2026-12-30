@@ -2,6 +2,7 @@
 
 use tiny_skia::Pixmap;
 
+#[cfg(test)]
 use crate::window::CANVAS_LOGICAL_SIZE;
 
 /// Minimum pixel alpha required for a cursor coordinate to intercept mouse input.
@@ -26,9 +27,9 @@ pub fn screen_cursor_to_local_logical(
     Some((dx / scale_factor, dy / scale_factor))
 }
 
-/// Returns `true` if logical coordinates fall inside the `240 × 240` overlay canvas.
-pub fn is_inside_canvas_logical(lx: f64, ly: f64) -> bool {
-    (0.0..=CANVAS_LOGICAL_SIZE).contains(&lx) && (0.0..=CANVAS_LOGICAL_SIZE).contains(&ly)
+/// Returns `true` if logical coordinates fall inside a canvas of `width × height`.
+pub fn is_inside_canvas_logical_sized(lx: f64, ly: f64, width: f64, height: f64) -> bool {
+    (0.0..=width).contains(&lx) && (0.0..=height).contains(&ly)
 }
 
 /// Compact alpha lookup mask built from the latest rendered [`Pixmap`].
@@ -170,6 +171,71 @@ mod tests {
         assert!((pos_15x.1 - 188.0).abs() < 1e-6);
 
         assert!(screen_cursor_to_local_logical((0, 0), (0, 0), 0.0).is_none());
+    }
+
+    #[test]
+    fn toast_and_mascot_hit_rects_work_at_1_0_and_1_5_dpi() {
+        use crate::render::text::TextEngine;
+        use crate::render::toast::{
+            contains, draw_toast, hit_action, toast_rect, ToastPlacement, ToastVisual,
+            TOAST_CANVAS_LOGICAL_H,
+        };
+        use dexlet_core::ReminderKind;
+
+        let text = TextEngine::load_system();
+        let visual = ToastVisual {
+            title: "Drink water".to_owned(),
+            subtitle: "Every 1 hr".to_owned(),
+            kind: ReminderKind::Water,
+            queued: 0,
+            placement: ToastPlacement::Above,
+        };
+        let (cx, cy, cw, ch) = toast_rect(ToastPlacement::Above);
+        for scale in [1.0_f64, 1.5_f64] {
+            let w = (CANVAS_LOGICAL_SIZE * scale).round() as u32;
+            let h = (TOAST_CANVAS_LOGICAL_H as f64 * scale).round() as u32;
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            pixmap.fill(Color::TRANSPARENT);
+            let transform = Transform::from_scale(scale as f32, scale as f32);
+            draw_mascot(
+                &mut pixmap,
+                MASCOT_ANCHOR_X,
+                MASCOT_ANCHOR_Y,
+                &MascotPose::default(),
+                transform,
+            );
+            draw_toast(&mut pixmap, &visual, &text, scale as f32, transform);
+            let mask = AlphaHitMask::from_pixmap(&pixmap);
+
+            // Mascot center still hits and empty gaps between toast/mascot pass through.
+            assert!(mask.is_hit_forgiving(
+                f64::from(MASCOT_ANCHOR_X),
+                f64::from(MASCOT_ANCHOR_Y),
+                scale
+            ));
+            assert!(!mask.is_hit_forgiving(4.0, 4.0, scale));
+            // Gap between the bottom of the toast card and the mascot antennas.
+            assert!(!mask.is_hit_forgiving(120.0, f64::from(cy) + 62.0, scale));
+
+            // Toast card body and each button are hittable at logical coordinates.
+            let card_mid = (f64::from(cx + 14.0), f64::from(cy + ch * 0.5));
+            assert!(contains(ToastPlacement::Above, card_mid.0, card_mid.1));
+            assert!(mask.is_hit_forgiving(card_mid.0, card_mid.1, scale));
+            for (action, bx, by, bw, bh) in
+                crate::render::toast::toast_button_rects(ToastPlacement::Above)
+            {
+                let hx = f64::from(bx + bw * 0.5);
+                let hy = f64::from(by + bh * 0.5);
+                assert_eq!(hit_action(ToastPlacement::Above, hx, hy), Some(action));
+                assert!(
+                    mask.is_hit_logical(hx, hy, scale),
+                    "button {action:?} must hit at {scale}x"
+                );
+            }
+            // Dead space between the caption and the mascot stays click-through.
+            assert!(!mask.is_hit_forgiving(120.0, 150.0, scale));
+            let _ = (cx, cw, ch);
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use cpui::{IconName, Ui};
 use dexlet_core::db::MAX_PET_NAME_LEN;
-use dexlet_core::{AppSettings, ToggleHotkey};
+use dexlet_core::{AppSettings, PreviewKind, ToggleHotkey};
 
 use crate::spring::MotionStyle;
 use crate::theme::{DANGER, MINT, SLATE_TEXT};
@@ -26,6 +26,8 @@ pub enum SettingsAction {
     SetMotionStyle(MotionStyle),
     ToggleAutostart(bool),
     SetToggleHotkey(ToggleHotkey),
+    ToggleIdleRoam(bool),
+    TriggerPreview(PreviewKind),
 }
 
 /// Render the Settings view.
@@ -176,6 +178,63 @@ pub fn show_settings(
                 if changed {
                     action = Some(SettingsAction::SetMotionStyle(motion));
                 }
+            });
+
+            // Idle roaming (auto-disabled and muted in Calm motion mode).
+            let calm = motion == MotionStyle::Calm;
+            let mut roam = settings.idle_roam_enabled && !calm;
+            switch_row(
+                ui,
+                "Idle roaming",
+                Some(if calm {
+                    "Paused in Calm mode"
+                } else {
+                    "Occasional happy glide along the taskbar"
+                }),
+                |ui| {
+                    if ui
+                        .switch(&mut roam, "")
+                        .aria_label("Idle roaming")
+                        .disabled(calm)
+                        .changed()
+                    {
+                        action = Some(SettingsAction::ToggleIdleRoam(roam));
+                    }
+                },
+            );
+
+            // Live animation previews on the pet.
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text("Preview").font_medium();
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    if ui
+                        .button("Water")
+                        .ghost()
+                        .small()
+                        .tooltip("Preview water reminder")
+                        .clicked()
+                    {
+                        action = Some(SettingsAction::TriggerPreview(PreviewKind::Water));
+                    }
+                    if ui
+                        .button("Break")
+                        .ghost()
+                        .small()
+                        .tooltip("Preview break reminder")
+                        .clicked()
+                    {
+                        action = Some(SettingsAction::TriggerPreview(PreviewKind::Break));
+                    }
+                    if ui
+                        .button("Glide")
+                        .ghost()
+                        .small()
+                        .tooltip("Preview desktop glide")
+                        .clicked()
+                    {
+                        action = Some(SettingsAction::TriggerPreview(PreviewKind::Glide));
+                    }
+                });
             });
 
             // Global show/hide shortcut.

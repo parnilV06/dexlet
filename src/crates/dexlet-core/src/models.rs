@@ -20,6 +20,8 @@ pub struct AppSettings {
     pub pomodoro_short_break_secs: u64,
     pub pomodoro_long_break_secs: u64,
     pub hide_in_fullscreen: bool,
+    /// Periodic autonomous desktop glide while idle (skipped in Calm mode).
+    pub idle_roam_enabled: bool,
     pub coding_apps: Vec<String>,
     pub distraction_apps: Vec<String>,
 }
@@ -32,6 +34,7 @@ impl Default for AppSettings {
             pomodoro_short_break_secs: 5 * 60,
             pomodoro_long_break_secs: 15 * 60,
             hide_in_fullscreen: true,
+            idle_roam_enabled: true,
             coding_apps: vec![
                 "Code.exe".to_owned(),
                 "devenv.exe".to_owned(),
@@ -90,11 +93,54 @@ pub struct Note {
     pub updated_at: String,
 }
 
+/// Visual style and animation used when a reminder fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderKind {
+    #[default]
+    General,
+    Water,
+    Break,
+}
+
+impl ReminderKind {
+    /// Every selectable style, in display order.
+    pub const ALL: [Self; 3] = [Self::General, Self::Water, Self::Break];
+
+    /// Stable string stored in the SQLite `reminders.kind` column.
+    pub const fn as_setting(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Water => "water",
+            Self::Break => "break",
+        }
+    }
+
+    /// Parse a stored kind; unknown values fall back to `general`.
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "water" => Self::Water,
+            "break" => Self::Break,
+            _ => Self::General,
+        }
+    }
+
+    /// Human-readable label shown in the reminder composer and list rows.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Water => "Water",
+            Self::Break => "Break",
+        }
+    }
+}
+
 /// One-time or recurring reminder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reminder {
     pub id: i64,
     pub title: String,
+    pub kind: ReminderKind,
     pub trigger_at: String,
     pub repeat_rule: Option<String>,
     pub enabled: bool,
@@ -221,6 +267,15 @@ pub enum PetReaction {
     ReminderPing,
     SkepticalCheck,
     OverdueAlert,
+}
+
+/// Live Preview buttons in Settings that exercise animations on the pet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewKind {
+    Water,
+    Break,
+    Glide,
 }
 
 #[cfg(test)]

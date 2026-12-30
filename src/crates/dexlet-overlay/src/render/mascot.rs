@@ -28,6 +28,20 @@ pub struct MascotPose {
     pub spark_scale: f32,
     pub yawning: bool,
     pub show_reminder_ring: bool,
+    /// Progress (0..1) of an active reminder reaction animation.
+    pub anim_t: f32,
+    /// Diagonal visor glint sweep progress (0..1, 0 = hidden).
+    pub visor_glint: f32,
+    /// One-eye playful wink during the idle micro-action.
+    pub wink: bool,
+    /// Shy cheek blush shimmer intensity (0..1).
+    pub blush: f32,
+    /// Alternating twin-antenna twinkle balance (-1..1).
+    pub antenna_alt: f32,
+    /// Trailing spark dots intensity while gliding (0..1).
+    pub roam_trail: f32,
+    /// Glide direction (-1 left, 1 right).
+    pub roam_dir: f32,
 }
 
 impl Default for MascotPose {
@@ -43,6 +57,13 @@ impl Default for MascotPose {
             spark_scale: 1.0,
             yawning: false,
             show_reminder_ring: false,
+            anim_t: 0.0,
+            visor_glint: 0.0,
+            wink: false,
+            blush: 0.0,
+            antenna_alt: 0.0,
+            roam_trail: 0.0,
+            roam_dir: 0.0,
         }
     }
 }
@@ -66,12 +87,14 @@ pub fn draw_mascot(
     };
 
     // 1. Twin diamond spark antennae behind the upper shoulders.
+    let left_spark = pose.spark_scale * (1.0 + pose.antenna_alt * 0.35).max(0.3);
+    let right_spark = pose.spark_scale * (1.0 - pose.antenna_alt * 0.35).max(0.3);
     draw_antenna(
         pixmap,
         cx - 12.0,
         anim_cy - half_h + 1.5,
         -pose.antenna_tilt_rad,
-        pose.spark_scale,
+        left_spark,
         body_transform,
     );
     draw_antenna(
@@ -79,7 +102,7 @@ pub fn draw_mascot(
         cx + 12.0,
         anim_cy - half_h + 1.5,
         pose.antenna_tilt_rad,
-        pose.spark_scale,
+        right_spark,
         body_transform,
     );
 
@@ -286,6 +309,8 @@ mod tests {
             PetMood::TaskComplete,
             PetMood::PetClicked,
             PetMood::ReminderPing,
+            PetMood::WaterReminder,
+            PetMood::BreakReminder,
             PetMood::SkepticalCheck,
             PetMood::OverdueAlert,
             PetMood::PomodoroFocus,

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
-use crate::models::{DashboardTab, PetReaction, PomodoroCommand, ToggleHotkey};
+use crate::models::{DashboardTab, PetReaction, PomodoroCommand, PreviewKind, ToggleHotkey};
 use crate::pomodoro::PomodoroPhase;
 
 /// Maximum allowed NDJSON frame size in bytes (16 KB per `docs/TRD.md`).
@@ -78,6 +78,10 @@ pub enum IpcMessage {
         preset: ToggleHotkey,
         registered: bool,
     },
+    /// Reminders changed in SQLite; re-evaluate immediately.
+    RemindersUpdated,
+    /// Run a live animation/toast preview on the pet.
+    TriggerPreview { preview: PreviewKind },
     /// Lightweight liveness probe.
     Ping,
 }
@@ -499,6 +503,10 @@ mod tests {
             IpcMessage::HotkeyStatus {
                 preset: ToggleHotkey::CtrlAltD,
                 registered: true,
+            },
+            IpcMessage::RemindersUpdated,
+            IpcMessage::TriggerPreview {
+                preview: PreviewKind::Water,
             },
             IpcMessage::Ping,
         ];

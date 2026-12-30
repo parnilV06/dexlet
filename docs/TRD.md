@@ -13,7 +13,7 @@
 Dexlet is engineered as a **3-crate Cargo workspace** written in pure Rust (2021 edition, stable toolchain). The system enforces a strict **zero-GPU, zero-WebView, local-first** technical boundary and a **non-negotiable UI split**:
 
 * `dexlet-core` (`lib`): Shared domain logic, SQLite WAL persistence, OS activity tracking (excluding `dexlet-overlay.exe` / `dexlet-ui.exe`), Pomodoro/reminder engines, and dual-pipe IPC protocol definitions.
-* `dexlet-overlay` (`bin`): Persistent, lightweight resident process built with **`winit` + `softbuffer` + `tiny-skia`** hosting the transparent always-on-top mascot window, live Focus mini-pill, resident `PomodoroEngine`, multi-monitor anchoring, system tray icon, single-instance `WakePet` guard, the global show/hide hotkey on a dedicated Win32 message thread, the visibility state machine, and local IPC server (`\\.\pipe\dexlet-ipc`).
+* `dexlet-overlay` (`bin`): Persistent, lightweight resident process built with **`winit` + `softbuffer` + `tiny-skia` + `ab_glyph` (pure CPU)** hosting the transparent always-on-top mascot window, live Focus mini-pill, reminder toast pill, ambient idle micro-actions, autonomous Desktop Glide, resident `PomodoroEngine`, multi-monitor anchoring, system tray icon, single-instance `WakePet` guard, the global show/hide hotkey on a dedicated Win32 message thread, the visibility state machine, and local IPC server (`\\.\pipe\dexlet-ipc`).
 * `dexlet-ui` (`bin`): On-demand, CPU-rendered **pet-attached glass popover** built with **`cpui` + `cpui-icons`** (native font shaping, clipboard/selection/IME, built-in widgets). Borderless, transparent, always-on-top, skip-taskbar, non-resizable `392 × 552` window, spawned by `dexlet-overlay` and terminated completely upon dismissal to guarantee `0 MB` idle popover memory.
 
 ---
@@ -38,7 +38,8 @@ Dexlet is engineered as a **3-crate Cargo workspace** written in pure Rust (2021
 | :--- | :--- | :--- | :--- |
 | **Windowing (Overlay)** | `winit` | `0.30` | Borderless, transparent, always-on-top overlay window & event loop. |
 | **Pixel Presentation (Overlay)** | `softbuffer` | `0.4` | Zero-GPU CPU pixel buffer blitting to native OS window surfaces. |
-| **2D Vector Rasterizer (Overlay)** | `tiny-skia` | `0.11` | Anti-aliased CPU vector paths for the mascot, expressions/props, and the live Focus mini-pill. |
+| **2D Vector Rasterizer (Overlay)** | `tiny-skia` | `0.11` | Anti-aliased CPU vector paths for the mascot, expressions/props, the live Focus mini-pill, and the reminder toast. |
+| **Text Rasterizer (Overlay)** | `ab_glyph` | `0.2` | Pure-CPU glyph outlines for crisp anti-aliased mixed-case toast text using system Segoe UI (`%WINDIR%\Fonts\segoeui.ttf` / `segoeuib.ttf`); no GPU or font-shaping engine. |
 | **Popover UI** | `cpui`, `cpui-icons` | `0.4.0` | 100% CPU-rendered immediate-mode UI framework with native text shaping, selection, clipboard, IME, vector icons, per-pixel alpha layered windows, and spring widget motion. |
 | **Database** | `rusqlite` (`features = ["bundled"]`) | `0.32` | Embedded SQLite with zero external DLL dependencies. |
 | **Windows OS APIs** | `windows-sys` | `0.59` | Minimal per-crate feature sets for Win32 foreground tracking, idle input polling, cursor tracking, fullscreen detection, monitor enumeration/work areas, named pipes, and login autostart registry. |
@@ -66,7 +67,8 @@ Popover glass tints (`GLASS` `#08131E` at 95 % opacity, `GLASS_SOFT`, `ROW_TINT`
 
 ### 3.2 CPU Rendering & Frame Pacing Rules
 * **Event-Driven Redraws:** `dexlet-overlay` MUST NOT run a continuous 60 FPS spin-loop. Frames are rasterized and presented via `softbuffer` **only** when a dirty flag is set (state change, blink tick, cursor glance delta, hover change, mini-pill change, or drag movement).
-* **HiDPI / Scale Factor:** All logical coordinates (`240 × 240` logical px overlay canvas, `392 × 552` logical px popover window) MUST be scaled by the monitor scale factor so vector edges remain sharp at 100%, 125%, 150%, and 200% Windows scaling.
+* **HiDPI / Scale Factor:** All logical coordinates (`240 × 240` logical overlay canvas, growing to `240 × 280` while a reminder toast is visible, `392 × 552` logical px popover window) MUST be scaled by the monitor scale factor so vector edges and toast text remain sharp at 100%, 125%, 150%, and 200% Windows scaling.
+* **Bounded Ambient Animation:** Idle micro-actions and the `7.8 s` Desktop Glide render only while active; the toast animates only while visible. When nothing animates, the overlay sleeps until the next scheduled deadline, keeping idle CPU near `0 %`.
 * **Flat Mascot / Quiet Glass:** Zero 3D bevels or bitmap sprite sheets. The mascot is strictly flat 2D vector geometry via `tiny-skia::PathBuilder`. The popover is one translucent rounded glass island with a single hairline rim and soft outer shadow.
 * **Popover Rendering:** `dexlet-ui` uses `cpui` (zero GPU context, native font shaping, per-pixel alpha layered composition, dirty-region CPU updates, motion that settles to no wakeups).
 
@@ -88,7 +90,7 @@ PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 ```
 * **Concurrency:** `WAL` mode + `busy_timeout = 3000` guarantees concurrent reads/writes between `dexlet-overlay` (1 Hz usage writes, Pomodoro session writes) and `dexlet-ui` (interactive To-Do/Note/Reminder writes) never fail with `SQLITE_BUSY`.
-* **Migrations:** Schema initialization MUST be idempotent (`CREATE TABLE IF NOT EXISTS`) and versioned via `PRAGMA user_version` (`SCHEMA_VERSION = 1`).
+* **Migrations:** Schema initialization MUST be idempotent (`CREATE TABLE IF NOT EXISTS`) and versioned via `PRAGMA user_version` (`SCHEMA_VERSION = 2`). v2 adds `reminders.kind` (`general|water|break`) when missing and seeds the default `Drink water` / `Take a break` reminders exactly once (`default_reminders_seeded = 1`).
 
 ---
 
@@ -106,7 +108,7 @@ All OS-specific activity tracking calls MUST be isolated behind the `PlatformTra
 3. **Cursor Tracking (Eye Glance & Hit-Test Re-Entry):**
    * `GetCursorPos` drives eye-tracking glance AND adaptive global cursor polling (`30 ms` inside window bounds / `100 ms` outside) to break the Win32 `WS_EX_TRANSPARENT` deadlock where `WindowEvent::CursorMoved` stops firing after `window.set_cursor_hittest(false)`.
 4. **Click-Through Transparency & Hit Regions:**
-   * Borderless transparent always-on-top overlay window with `with_skip_taskbar(true)` and per-pixel alpha hit-test (`alpha >= 16` with `3.0` logical px padding) plus mini-pill / drag overrides. Clicking transparent overlay areas passes through to desktop/apps; clicking the mascot or mini-pill works on the first click at every DPI.
+   * Borderless transparent always-on-top overlay window with `with_skip_taskbar(true)` and per-pixel alpha hit-test (`alpha >= 16` with `3.0` logical px padding) plus mini-pill / toast / drag overrides. Clicking transparent overlay areas passes through to desktop/apps; clicking the mascot, mini-pill, or a toast (`Done` / `+5m` / `×`) works on the first click at every DPI, and the non-active parts of a visible toast still pass clicks through.
 5. **Multi-Monitor Work Areas:**
    * `EnumDisplayMonitors` + `GetMonitorInfoW` enumerate all active monitor `rcWork` rectangles; the work area containing the pet's centre is used for snapping, clamping, and popover placement, falling back to the primary monitor only when needed.
 6. **Fullscreen Auto-Hide Detection (strict classifier):**
@@ -135,7 +137,7 @@ All OS-specific activity tracking calls MUST be isolated behind the `PlatformTra
 `dexlet-overlay` and `dexlet-ui` run as separate OS processes that both host an `IpcServer`; they bind **separate local endpoints** (SQLite WAL remains the source of truth for persisted data):
 
 * **Overlay Pipe (`DEFAULT_PIPE_NAME`):** `\\.\pipe\dexlet-ipc` (Unix: `/tmp/dexlet-ipc.sock`)
-  * Receives: `TriggerReaction`, `PomodoroCommand`, `SettingsUpdated`, `ClosePopover`, `WakePet`, `Ping` (and legacy `FocusTab`).
+  * Receives: `TriggerReaction`, `PomodoroCommand`, `SettingsUpdated`, `RemindersUpdated`, `TriggerPreview { preview }`, `ClosePopover`, `WakePet`, `Ping` (and legacy `FocusTab`). `RemindersUpdated` reloads reminders live; `TriggerPreview` plays `Water`, `Break`, or `Glide` from Settings.
   * Sends to the popover: `PomodoroSync` (phase, remaining_secs, is_running, completed_blocks) at most twice a second while open and immediately after commands, plus `HotkeyStatus { preset, registered }` when the popover opens and whenever the shortcut changes.
 * **Popover Pipe (`UI_PIPE_NAME`):** `\\.\pipe\dexlet-ui-ipc` (Unix: `/tmp/dexlet-ui-ipc.sock`)
   * Receives: `OpenPopover { tab, dx, dy, work_w, work_h }`, `OpenOnboarding { dx, dy, work_w, work_h }`, `ClosePopover`, `FocusTab`, `PomodoroSync`, `TogglePomodoro`, `HotkeyStatus { preset, registered }`.

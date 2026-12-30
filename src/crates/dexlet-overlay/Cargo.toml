@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ab_glyph.workspace = true
 chrono.workspace = true
 dexlet-core.workspace = true
 softbuffer.workspace = true

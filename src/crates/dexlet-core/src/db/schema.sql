@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE TABLE IF NOT EXISTS reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'general', -- 'general' | 'water' | 'break'
     trigger_at TEXT NOT NULL,
     repeat_rule TEXT, -- NULL | 'daily' | 'weekdays' | 'hourly_interval:<mins>'
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),

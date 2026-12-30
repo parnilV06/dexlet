@@ -65,7 +65,7 @@ Popover-specific glass tokens (`GLASS #08131E @ 95 %` so text-heavy apps behind 
 * **Navigation:** sliding segmented pill with `Stats`, `Focus`, `Tasks`, `Notes`, `Remind` (`Stats` is first and the primary default screen); Settings gear in the header next to Pin and Close (outlined active state when Settings is open). Content height `398` is stable across tabs.
 * **Motion:** popover entrance uses the pure spring (`k = 420`, `c = 34`) stepped at `16 ms`; exit collapses and quits within `220 ms`; `Motion: Calm` in Settings snaps immediately and never wakes the fast timer. Only active springs, pending timers/debounces, or input/IPC wake the popover.
 * **Dismissal:** `Esc`, Close button, clicking the pet again, and losing window focus (after a `260 ms` opening grace and at least one focus) collapse the popover unless pinned. Clicking the pet again or re-opening mid-fade cancels the close.
-* **IPC Sync:** overlay sends `OpenPopover { tab, dx, dy, work_w, work_h }` / `OpenOnboarding { .. }` / `ClosePopover` / `PomodoroSync` / `HotkeyStatus { preset, registered }`; popover sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, `ClosePopover`. A closing popover notifies the overlay so the next pet click opens immediately.
+* **IPC Sync:** overlay sends `OpenPopover { tab, dx, dy, work_w, work_h }` / `OpenOnboarding { .. }` / `ClosePopover` / `PomodoroSync` / `HotkeyStatus { preset, registered }`; popover sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, `RemindersUpdated`, `TriggerPreview { preview }`, `ClosePopover`. A closing popover notifies the overlay so the next pet click opens immediately.
 
 ---
 
@@ -93,6 +93,8 @@ Popover-specific glass tokens (`GLASS #08131E @ 95 %` so text-heavy apps behind 
 6. Baseline (`NeutralIdle` + `NaturalBlink` + `CursorGlance` + Micro-Animations)
 
 ### 5.2 Exact Timing & Trigger Thresholds
+* **Idle Micro-Actions:** While awake and idle, one bounded ambient animation fires every `25–55 s` (`SparkPulse`, `CuriousGlance`, `Wink`, `MiniHop`, `VisorGlint`, `AntennaTwinkle`, `SleepyYawn`, `CheekBlush`; `420–1500 ms` each). They render only while active, never wake a hidden/sleeping pet, and settle to `0 %` idle CPU.
+* **Desktop Glide:** Every `1800–3600 s` (30–60 min) while idle and enabled, the mascot performs a `7.8 s` lap along the current monitor's `rcWork` (lift, glide, curious pause, return, settle). Strict guards cancel or skip the lap when the popover is open, Focus is running, Calm motion is active, the pet is hidden/fullscreen-suppressed, or the user clicks/drags; cancellation snaps or glides home, the saved anchor in SQLite is never written, and every frame stays inside `rcWork`.
 * **Natural Blink:** Randomized interval `3000 ms – 5000 ms`; blink squash duration `120 ms`.
 * **Cursor Glance:** Clamped to `±3.5 px` horizontal and `±2.0 px` vertical.
 * **Autonomous Micro-Animations:** Randomized interval `120 s – 240 s` while active (`SparkPulse`, `CuriousTilt`, `MicroHop`, `LeftRightScan`, `QuickYawn`; `420–900 ms`).
@@ -138,14 +140,16 @@ Popover-specific glass tokens (`GLASS #08131E @ 95 %` so text-heavy apps behind 
 
 ### 7.4 Reminder Scheduler & View
 * **Evaluation Interval:** Every `5 s` against `chrono::Local::now()`.
-* **Supported Rules:** One-time (`NULL`), `daily`, `weekdays`, and `hourly_interval:<mins>` (existing rows stay compatible; `60` and `120` minute intervals fire every 1 hr / 2 hr).
+* **Supported Rules:** One-time (`NULL`), `daily`, `weekdays`, and `hourly_interval:<mins>` (existing rows stay compatible; `60` and `120` minute intervals fire every 1 hr / 2 hr; `1` minute is accepted for quick trials).
+* **Default Reminders:** On first run and on upgrade from schema v1, `Drink water` (`Water`, `hourly_interval:60`, first fire `+60 min`) and `Take a break` (`Break`, `hourly_interval:60`, first fire `+30 min`) are seeded once via `default_reminders_seeded = 1`; users can edit, disable, or delete them.
+* **Reminder Style (`kind`):** `general | water | break` selects the reaction animation (`ReminderPing`, `WaterReminder`, `BreakReminder`). Each row shows a matching style icon (bell / droplet / coffee) and an edit (pencil) button that loads the reminder into the composer (`Save reminder` / `Cancel`).
 * **3-Mode Composer:** segmented `In` | `At time` | `Every`:
   * `In`: offset chips `+15m`, `+30m`, `+1h`, `+3h` + repeat `Once` / `Daily` / `Weekdays`.
   * `At time`: exact local clock input accepting 24-hour (`13:00`, `09:30`) and 12-hour (`1:00 PM`, `1:30pm`, `9:05 am`) formats, quick chips `9:00 AM`, `1:00 PM`, `6:00 PM`, and repeat `Once` / `Daily` / `Weekdays`. A time already passed today (or equal to the current minute) schedules for tomorrow.
-  * `Every`: preset chips `15m`, `30m`, `1h`, `2h` or a custom numeric value with `min` / `hr` (`1–1440` minutes), mapped to `hourly_interval:<mins>`; the first fire happens one interval after creation.
+  * `Every`: preset chips `1m`, `15m`, `30m`, `1h`, `2h` or a custom numeric value with `min` / `hr` (`1–1440` minutes), mapped to `hourly_interval:<mins>`; the first fire happens one interval after creation.
 * **Preview & Validation:** a live plain-English line inside the composer (`Today · 1:00 PM · Once`, `Tomorrow · 9:30 AM · Daily`, `Every 1 hr · Next at 4:26 PM`), plus a subtle inline message when the typed time or interval is invalid. The add button is disabled until the title is non-empty and the inputs are valid.
 * **Rows:** title, clear next trigger in 12-hour local time (`Today · 3:00 PM`, `Tomorrow · 9:30 AM`, `Dec 20 · 9:15 PM`, `Jan 4, 2027 · 8:05 AM`; raw fallback), humanized repeat badge (`Every 1 hr`, `Daily`, `Weekdays`, `Once`), clean ON/OFF switch (mint ON track with dark thumb, neutral slate OFF), delete icon.
-* **Delivery:** Triggers `ReminderPing` (`3000 ms`) on `dexlet-overlay` without stealing focus.
+* **Delivery:** Sends `RemindersUpdated`; the overlay reloads reminders live and shows a visible toast pill (`236 × 56` logical px above the mascot, flipping below when near the top of `rcWork`) with real mixed-case system-font text, title + subtitle, and `Done` / `+5m` / `×` buttons. The toast stays `25 s` (paused on hover), queues extra reminders behind a `+N` badge, and never steals focus. The reaction plays behind the toast (`3000 ms`; `WaterReminder` / `BreakReminder` for styled reminders). The legacy `break_nudge_mins` nudge fires only when no enabled `Break` reminder exists, so a custom Break reminder never double-fires.
 
 ### 7.5 Settings
 Persisted in SQLite `settings` key-value table and applied live via `SettingsUpdated`:
@@ -156,10 +160,11 @@ Persisted in SQLite `settings` key-value table and applied live via `SettingsUpd
 * `distraction_apps`: `""`
 * `break_nudge_mins`: `"0"` (`Off`, `30m`, `45m`, `60m`)
 * `motion_style`: `"spring"` (`Spring` | `Calm`)
+* `idle_roam_enabled`: `"true"` (idle Desktop Glide; shown disabled with `Paused in Calm mode` when motion is `Calm`)
 * `toggle_hotkey`: `"ctrl+alt+d"` (`ctrl+alt+d`, `ctrl+alt+space`, `alt+shift+d`, `ctrl+shift+x`, `off`)
 * `autostart_enabled`: `"false"` (synced with `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` `"Dexlet"`)
 
-**Settings View Layout:** compact single scroll column that fits all rows at default size with no clipped controls: pet name input + save/check button (`Saved` confirmation), Hide in fullscreen switch, Go quiet after, Focus rhythm, Stretch break, Motion, Show / hide shortcut preset chips (plus a subtle note when the selected shortcut is already used by another app), Start with Windows switch.
+**Settings View Layout:** compact single scroll column that fits all rows at default size with no clipped controls: pet name input + save/check button (`Saved` confirmation), Hide in fullscreen switch, Go quiet after, Focus rhythm, Stretch break, Motion, Idle roaming switch, Preview row (`Water`, `Break`, `Glide`) that triggers the matching overlay animation via `TriggerPreview`, Show / hide shortcut preset chips (plus a subtle note when the selected shortcut is already used by another app), Start with Windows switch.
 
 ---
 

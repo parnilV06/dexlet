@@ -25,6 +25,21 @@ impl VisibilityState {
         !self.manual_hidden && (!self.fullscreen_detected || self.summoned_over_fullscreen)
     }
 
+    /// True when the user tucked Dexlet away with the hotkey or tray.
+    pub const fn manual_hidden(&self) -> bool {
+        self.manual_hidden
+    }
+
+    /// True when a genuine fullscreen app is suppressing Dexlet.
+    pub const fn fullscreen_detected(&self) -> bool {
+        self.fullscreen_detected
+    }
+
+    /// True when Dexlet was summoned on purpose over a fullscreen app.
+    pub const fn summoned_over_fullscreen(&self) -> bool {
+        self.summoned_over_fullscreen
+    }
+
     /// Feed the latest `hide_in_fullscreen && is_foreground_fullscreen()` value.
     /// Leaving fullscreen clears any summon override back to normal auto behaviour.
     pub fn update_fullscreen(&mut self, detected: bool) {

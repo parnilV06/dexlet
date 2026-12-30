@@ -8,12 +8,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    AppSettings, AppUsageSummary, Note, PetProfile, PomodoroSessionRecord, Reminder, TodoItem,
-    ToggleHotkey,
+    AppSettings, AppUsageSummary, Note, PetProfile, PomodoroSessionRecord, Reminder, ReminderKind,
+    TodoItem, ToggleHotkey,
 };
 
 /// Current SQLite schema version tracked via `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Maximum allowed length (in Unicode scalar values) for the mascot's name.
 pub const MAX_PET_NAME_LEN: usize = 24;
@@ -32,6 +32,8 @@ const KEY_HIDE_IN_FULLSCREEN: &str = "hide_in_fullscreen";
 const KEY_CODING_APPS: &str = "coding_apps";
 const KEY_DISTRACTION_APPS: &str = "distraction_apps";
 const KEY_TOGGLE_HOTKEY: &str = "toggle_hotkey";
+const KEY_IDLE_ROAM_ENABLED: &str = "idle_roam_enabled";
+const KEY_DEFAULT_REMINDERS_SEEDED: &str = "default_reminders_seeded";
 
 /// Sanitize a user-supplied pet name: trim whitespace, clamp to 24 chars, and
 /// fall back to `"Dex"` if empty.
@@ -158,7 +160,76 @@ impl Storage {
             tx.commit()?;
         }
 
+        // V1 -> V2: existing databases created before `kind` existed need the
+        // column added explicitly (CREATE TABLE IF NOT EXISTS does not alter).
+        if !self.column_exists("reminders", "kind")? {
+            self.conn.execute(
+                "ALTER TABLE reminders ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'",
+                [],
+            )?;
+        }
+        // Upgrade the stored version even when the DDL was already applied.
+        if current_version < SCHEMA_VERSION {
+            self.conn
+                .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+
+        // Seed the two default styled reminders once for both fresh and
+        // upgraded databases. Deleting or disabling them never re-inserts.
+        self.seed_default_reminders()?;
         Ok(())
+    }
+
+    fn column_exists(&self, table: &str, column: &str) -> CoreResult<bool> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name.eq_ignore_ascii_case(column) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Insert the default `Drink water` and `Take a break` reminders exactly
+    /// once. Returns `true` when this call performed the one-time seed.
+    pub fn seed_default_reminders(&mut self) -> CoreResult<bool> {
+        if self.get_setting(KEY_DEFAULT_REMINDERS_SEEDED)?.as_deref() == Some("1") {
+            return Ok(false);
+        }
+
+        let now = Local::now();
+        let water_at = (now + chrono::Duration::minutes(60)).to_rfc3339();
+        let break_at = (now + chrono::Duration::minutes(30)).to_rfc3339();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO reminders (title, kind, trigger_at, repeat_rule, enabled, last_fired_at)
+             VALUES (?1, ?2, ?3, ?4, 1, NULL)",
+            params![
+                "Drink water",
+                ReminderKind::Water.as_setting(),
+                water_at,
+                "hourly_interval:60"
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO reminders (title, kind, trigger_at, repeat_rule, enabled, last_fired_at)
+             VALUES (?1, ?2, ?3, ?4, 1, NULL)",
+            params![
+                "Take a break",
+                ReminderKind::Break.as_setting(),
+                break_at,
+                "hourly_interval:60"
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![KEY_DEFAULT_REMINDERS_SEEDED],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Return a reference to the underlying `rusqlite::Connection`.
@@ -292,6 +363,9 @@ impl Storage {
         if let Some(v) = self.get_setting(KEY_HIDE_IN_FULLSCREEN)? {
             settings.hide_in_fullscreen = parse_bool(KEY_HIDE_IN_FULLSCREEN, &v)?;
         }
+        if let Some(v) = self.get_setting(KEY_IDLE_ROAM_ENABLED)? {
+            settings.idle_roam_enabled = parse_bool(KEY_IDLE_ROAM_ENABLED, &v)?;
+        }
         if let Some(v) = self.get_setting(KEY_CODING_APPS)? {
             settings.coding_apps = split_csv(&v);
         }
@@ -305,7 +379,7 @@ impl Storage {
     /// Persist all fields of [`AppSettings`] in a single transaction.
     pub fn save_app_settings(&mut self, settings: &AppSettings) -> CoreResult<()> {
         let tx = self.conn.transaction()?;
-        let pairs: [(&str, String); 7] = [
+        let pairs: [(&str, String); 8] = [
             (
                 KEY_IDLE_THRESHOLD_SECS,
                 settings.idle_threshold_secs.to_string(),
@@ -325,6 +399,10 @@ impl Storage {
             (
                 KEY_HIDE_IN_FULLSCREEN,
                 settings.hide_in_fullscreen.to_string(),
+            ),
+            (
+                KEY_IDLE_ROAM_ENABLED,
+                settings.idle_roam_enabled.to_string(),
             ),
             (KEY_CODING_APPS, settings.coding_apps.join(",")),
             (KEY_DISTRACTION_APPS, settings.distraction_apps.join(",")),
@@ -728,7 +806,7 @@ impl Storage {
     /// List all reminders ordered by `trigger_at ASC, id ASC`.
     pub fn list_reminders(&self) -> CoreResult<Vec<Reminder>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, trigger_at, repeat_rule, enabled, last_fired_at
+            "SELECT id, title, kind, trigger_at, repeat_rule, enabled, last_fired_at
              FROM reminders
              ORDER BY trigger_at ASC, id ASC",
         )?;
@@ -737,28 +815,71 @@ impl Storage {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// Create a new enabled reminder.
+    /// Create a new enabled `general` reminder.
     pub fn add_reminder(
         &self,
         title: &str,
         trigger_at: &str,
         repeat_rule: Option<&str>,
     ) -> CoreResult<Reminder> {
+        self.add_reminder_with_kind(title, trigger_at, repeat_rule, ReminderKind::General)
+    }
+
+    /// Create a new enabled reminder with a visual style.
+    pub fn add_reminder_with_kind(
+        &self,
+        title: &str,
+        trigger_at: &str,
+        repeat_rule: Option<&str>,
+        kind: ReminderKind,
+    ) -> CoreResult<Reminder> {
         self.conn.execute(
-            "INSERT INTO reminders (title, trigger_at, repeat_rule, enabled, last_fired_at)
-             VALUES (?1, ?2, ?3, 1, NULL)",
-            params![title, trigger_at, repeat_rule],
+            "INSERT INTO reminders (title, kind, trigger_at, repeat_rule, enabled, last_fired_at)
+             VALUES (?1, ?2, ?3, ?4, 1, NULL)",
+            params![title, kind.as_setting(), trigger_at, repeat_rule],
         )?;
         let id = self.conn.last_insert_rowid();
 
         Ok(Reminder {
             id,
             title: title.to_owned(),
+            kind,
             trigger_at: trigger_at.to_owned(),
             repeat_rule: repeat_rule.map(str::to_owned),
             enabled: true,
             last_fired_at: None,
         })
+    }
+
+    /// Update an existing reminder's title, style, schedule, and repeat rule.
+    /// Clears `last_fired_at` so the new schedule can fire cleanly.
+    pub fn update_reminder(
+        &self,
+        id: i64,
+        title: &str,
+        trigger_at: &str,
+        repeat_rule: Option<&str>,
+        kind: ReminderKind,
+    ) -> CoreResult<Option<Reminder>> {
+        let updated = self.conn.execute(
+            "UPDATE reminders
+             SET title = ?1, kind = ?2, trigger_at = ?3, repeat_rule = ?4, last_fired_at = NULL
+             WHERE id = ?5",
+            params![title, kind.as_setting(), trigger_at, repeat_rule, id],
+        )?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT id, title, kind, trigger_at, repeat_rule, enabled, last_fired_at
+                 FROM reminders
+                 WHERE id = ?1",
+                params![id],
+                map_reminder_row,
+            )
+            .optional()
+            .map_err(CoreError::from)
     }
 
     /// Toggle a reminder's enabled state.
@@ -784,7 +905,7 @@ impl Storage {
 
         self.conn
             .query_row(
-                "SELECT id, title, trigger_at, repeat_rule, enabled, last_fired_at
+                "SELECT id, title, kind, trigger_at, repeat_rule, enabled, last_fired_at
                  FROM reminders
                  WHERE id = ?1",
                 params![id],
@@ -851,14 +972,16 @@ fn map_note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
 }
 
 fn map_reminder_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reminder> {
-    let enabled_int: i64 = row.get(4)?;
+    let kind_raw: String = row.get(2)?;
+    let enabled_int: i64 = row.get(5)?;
     Ok(Reminder {
         id: row.get(0)?,
         title: row.get(1)?,
-        trigger_at: row.get(2)?,
-        repeat_rule: row.get(3)?,
+        kind: ReminderKind::from_setting(&kind_raw),
+        trigger_at: row.get(3)?,
+        repeat_rule: row.get(4)?,
         enabled: enabled_int != 0,
-        last_fired_at: row.get(5)?,
+        last_fired_at: row.get(6)?,
     })
 }
 
@@ -997,6 +1120,7 @@ mod tests {
             pomodoro_short_break_secs: 10 * 60,
             pomodoro_long_break_secs: 20 * 60,
             hide_in_fullscreen: false,
+            idle_roam_enabled: false,
             coding_apps: vec!["Code.exe".to_owned(), "zed.exe".to_owned()],
             distraction_apps: vec!["discord.exe".to_owned()],
         };
@@ -1236,7 +1360,8 @@ mod tests {
             .unwrap();
 
         let all = storage.list_reminders().unwrap();
-        assert_eq!(all.len(), 2);
+        // Two seeded defaults plus the two reminders added by this test.
+        assert_eq!(all.len(), 4);
         assert_eq!(all[0].id, one_time.id);
         assert!(!all[0].enabled);
         assert_eq!(
@@ -1250,6 +1375,106 @@ mod tests {
 
         assert!(storage.delete_reminder(one_time.id).unwrap());
         assert!(!storage.delete_reminder(one_time.id).unwrap());
-        assert_eq!(storage.list_reminders().unwrap().len(), 1);
+        assert_eq!(storage.list_reminders().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn default_reminders_seed_once_for_fresh_and_upgraded_dbs() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        let all = storage.list_reminders().unwrap();
+        assert_eq!(all.len(), 2);
+        let water = all.iter().find(|r| r.kind == ReminderKind::Water).unwrap();
+        let brk = all.iter().find(|r| r.kind == ReminderKind::Break).unwrap();
+        assert_eq!(water.title, "Drink water");
+        assert_eq!(water.repeat_rule.as_deref(), Some("hourly_interval:60"));
+        assert!(water.enabled);
+        assert_eq!(brk.title, "Take a break");
+        assert_eq!(brk.repeat_rule.as_deref(), Some("hourly_interval:60"));
+        assert!(brk.enabled);
+        // Staggered so both do not fire on the same second.
+        assert_ne!(water.trigger_at, brk.trigger_at);
+
+        // Re-running migration/seed never duplicates.
+        storage.migrate().unwrap();
+        assert_eq!(storage.list_reminders().unwrap().len(), 2);
+        assert!(!storage.seed_default_reminders().unwrap());
+
+        // Deleting a default must not bring it back.
+        assert!(storage.delete_reminder(water.id).unwrap());
+        storage.migrate().unwrap();
+        let after = storage.list_reminders().unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].kind, ReminderKind::Break);
+    }
+
+    #[test]
+    fn migration_adds_kind_column_to_v1_reminders_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                trigger_at TEXT NOT NULL,
+                repeat_rule TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_fired_at TEXT
+            );
+            INSERT INTO reminders (title, trigger_at) VALUES ('Legacy', '2026-12-15T12:00:00+05:30');
+            PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        let mut storage = Storage { conn };
+        storage.migrate().unwrap();
+
+        let all = storage.list_reminders().unwrap();
+        let legacy = all.iter().find(|r| r.title == "Legacy").unwrap();
+        assert_eq!(legacy.kind, ReminderKind::General);
+        // Upgraded DBs also receive the one-time defaults.
+        assert_eq!(all.len(), 3);
+        let version: i64 = storage
+            .connection()
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn update_reminder_roundtrips_kind_and_schedule() {
+        let storage = Storage::open_in_memory().unwrap();
+        let created = storage
+            .add_reminder_with_kind(
+                "H2O",
+                "2026-12-15T12:00:00+05:30",
+                None,
+                ReminderKind::Water,
+            )
+            .unwrap();
+        assert_eq!(created.kind, ReminderKind::Water);
+
+        let updated = storage
+            .update_reminder(
+                created.id,
+                "Drink more",
+                "2026-12-15T13:00:00+05:30",
+                Some("hourly_interval:1"),
+                ReminderKind::Break,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.title, "Drink more");
+        assert_eq!(updated.kind, ReminderKind::Break);
+        assert_eq!(updated.repeat_rule.as_deref(), Some("hourly_interval:1"));
+        assert_eq!(updated.trigger_at, "2026-12-15T13:00:00+05:30");
+        assert!(updated.last_fired_at.is_none());
+        assert!(storage
+            .update_reminder(
+                9999,
+                "x",
+                "2026-12-15T13:00:00+05:30",
+                None,
+                ReminderKind::General
+            )
+            .unwrap()
+            .is_none());
     }
 }
