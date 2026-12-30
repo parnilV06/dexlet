@@ -12,8 +12,8 @@
     pack-msix.ps1 for Store submission.
   -->
   <Identity
-    Name="REPLACE_WITH_PARTNER_CENTER_IDENTITY"
-    Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER"
+    Name="ParnilVyawahare.Dexlet"
+    Publisher="CN=3453D72B-E5CC-4139-849C-B822115ECDEE"
     Version="1.0.0.0"
     ProcessorArchitecture="x64" />
 
