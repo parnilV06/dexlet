@@ -339,6 +339,32 @@ pub fn force_always_on_top(window: &Window) {
     }
 }
 
+/// Pick where the reminder toast sits relative to the pet inside the work
+/// area. Near the top of the monitor it flips below the mascot; near the
+/// bottom it stays above; the card is always inside the fixed-width canvas so
+/// horizontal edges never clip it.
+pub fn toast_placement(
+    window_origin: (i32, i32),
+    scale_factor: f64,
+    mascot_anchor_y: f32,
+    work_area: WorkArea,
+) -> crate::render::toast::ToastPlacement {
+    use crate::render::toast::ToastPlacement;
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let mascot_center_y = f64::from(window_origin.1) + f64::from(mascot_anchor_y) * scale;
+    let room_above = mascot_center_y - f64::from(work_area.top);
+    // Near the top edge, flip the toast below the mascot.
+    if room_above < 200.0 * scale {
+        ToastPlacement::Below
+    } else {
+        ToastPlacement::Above
+    }
+}
+
 /// Build the frameless, transparent, always-on-top `winit` window attributes.
 pub fn build_window_attributes(position: (i32, i32)) -> WindowAttributes {
     let attrs = Window::default_attributes()

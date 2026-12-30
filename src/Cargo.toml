@@ -17,6 +17,7 @@ license = "MIT OR Apache-2.0"
 dexlet-core = { path = "crates/dexlet-core" }
 
 # Approved V1 dependencies (added here as each chunk consumes them; see docs/TRD.md Section 2.2)
+ab_glyph = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 cpui = "0.4.0"
 cpui-icons = "0.4.0"

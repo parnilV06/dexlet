@@ -25,6 +25,21 @@ pub fn draw_expression(
     let eye_cy = visor_cy - 2.0 + oy;
     let eye_spacing = 7.5;
 
+    // 0. Aqua visor pulse for the Water reminder reaction.
+    if pose.mood == PetMood::WaterReminder {
+        let pulse = 0.5 + 0.5 * (pose.anim_t * std::f32::consts::TAU * 2.0).sin();
+        let alpha = (70.0 + 60.0 * pulse).round().clamp(0.0, 255.0) as u8;
+        if let Some(glow) = build_rounded_rect(cx, visor_cy, 35.0, 22.0, 6.0) {
+            pixmap.fill_path(
+                &glow,
+                &rgba_paint([79, 227, 208, alpha]),
+                FillRule::Winding,
+                transform,
+                None,
+            );
+        }
+    }
+
     // 1. Eyes
     match pose.mood {
         PetMood::Sleep => {
@@ -34,8 +49,21 @@ pub fn draw_expression(
             draw_bliss_u_eyes(pixmap, cx, eye_cy, eye_spacing, &mint, transform);
             draw_cheek_dashes(pixmap, cx, visor_cy + 3.5, &mist, transform);
         }
-        PetMood::BreakHydration => {
+        PetMood::BreakHydration | PetMood::BreakReminder => {
             draw_bliss_u_eyes(pixmap, cx, eye_cy, eye_spacing, &mint, transform);
+            if pose.mood == PetMood::BreakReminder {
+                let blush_alpha = (90.0 + 80.0 * pose.anim_t).round().clamp(0.0, 255.0) as u8;
+                draw_cheek_blush(
+                    pixmap,
+                    cx,
+                    visor_cy + 4.0,
+                    [203, 239, 235, blush_alpha],
+                    transform,
+                );
+            }
+        }
+        PetMood::WaterReminder => {
+            draw_happy_arch_eyes(pixmap, cx, eye_cy, eye_spacing, &mint, transform);
         }
         PetMood::TaskComplete => {
             draw_happy_arch_eyes(pixmap, cx, eye_cy, eye_spacing, &mint, transform);
@@ -129,20 +157,40 @@ pub fn draw_expression(
             }
         }
         PetMood::NeutralIdle => {
-            let eye_h = 10.5 * pose.blink_scale.clamp(0.15, 1.0);
-            for side in [-1.0_f32, 1.0_f32] {
-                let ex = cx + side * eye_spacing + ox;
+            if pose.wink {
+                // Playful wink: left eye open, right eye closed arc.
                 draw_pill_eye(
                     pixmap,
-                    ex,
+                    cx - eye_spacing + ox,
                     eye_cy,
                     5.5,
-                    eye_h,
-                    pose.blink_scale >= 0.45,
+                    10.5,
+                    true,
                     &mint,
                     &mist,
                     transform,
                 );
+                let mut wink = PathBuilder::new();
+                let wx = cx + eye_spacing + ox;
+                wink.move_to(wx - 3.6, eye_cy + 1.0);
+                wink.quad_to(wx, eye_cy - 2.6, wx + 3.6, eye_cy + 1.0);
+                stroke_path(pixmap, wink.finish(), &mint, 2.0, transform);
+            } else {
+                let eye_h = 10.5 * pose.blink_scale.clamp(0.15, 1.0);
+                for side in [-1.0_f32, 1.0_f32] {
+                    let ex = cx + side * eye_spacing + ox;
+                    draw_pill_eye(
+                        pixmap,
+                        ex,
+                        eye_cy,
+                        5.5,
+                        eye_h,
+                        pose.blink_scale >= 0.45,
+                        &mint,
+                        &mist,
+                        transform,
+                    );
+                }
             }
         }
     }
@@ -154,6 +202,13 @@ pub fn draw_expression(
         draw_yawn_mouth(pixmap, mouth_x, mouth_y, &mint, transform);
     } else {
         match pose.mood {
+            PetMood::WaterReminder => {
+                // Cheerful little sip/gulp "o" mouth.
+                if let Some(gulp) = build_rounded_rect(mouth_x, mouth_y + 0.2, 4.8, 5.6, 2.4) {
+                    pixmap.fill_path(&gulp, &mint, FillRule::Winding, transform, None);
+                }
+            }
+            PetMood::BreakReminder => draw_smile(pixmap, mouth_x, mouth_y, &mint, transform),
             PetMood::TaskComplete => draw_open_grin(pixmap, mouth_x, mouth_y, &mint, transform),
             PetMood::OverdueAlert => draw_wavy_mouth(pixmap, mouth_x, mouth_y, &mint, transform),
             PetMood::Drowsy | PetMood::SkepticalCheck | PetMood::PomodoroFocus => {
@@ -176,6 +231,42 @@ pub fn draw_expression(
             }
             _ => draw_smile(pixmap, mouth_x, mouth_y, &mint, transform),
         }
+    }
+
+    // 3. Idle micro-action overlays: diagonal visor glint sweep + shy blush.
+    if pose.visor_glint > 0.0 && pose.visor_glint < 1.0 && pose.mood == PetMood::NeutralIdle {
+        let gx = cx - 15.0 + pose.visor_glint * 30.0;
+        let glint = rgba_paint([203, 239, 235, 96]);
+        draw_line(
+            pixmap,
+            gx - 2.5,
+            visor_cy - 9.5,
+            gx + 1.5,
+            visor_cy + 9.5,
+            2.4,
+            &glint,
+            transform,
+        );
+        draw_line(
+            pixmap,
+            gx + 2.0,
+            visor_cy - 8.0,
+            gx + 5.2,
+            visor_cy + 8.0,
+            1.2,
+            &glint,
+            transform,
+        );
+    }
+    if pose.blush > 0.0 && pose.mood == PetMood::NeutralIdle {
+        let alpha = (140.0 * pose.blush).round().clamp(0.0, 255.0) as u8;
+        draw_cheek_blush(
+            pixmap,
+            cx,
+            visor_cy + 4.0,
+            [203, 239, 235, alpha],
+            transform,
+        );
     }
 }
 
@@ -259,6 +350,100 @@ pub fn draw_props(
                 pixmap.fill_path(&path, &mist, FillRule::Winding, transform, None);
             }
         }
+        PetMood::WaterReminder => {
+            // Rising translucent bubbles + bobbing water droplet beside Dexlet.
+            let aqua = rgba_paint([79, 227, 208, 255]);
+            let aqua_soft = rgba_paint([79, 227, 208, 120]);
+            let bob = 4.0 * (pose.anim_t * std::f32::consts::TAU * 2.0).sin();
+            let bx = cx + half_w + 6.0;
+            let by = cy - half_h - 1.0 + bob;
+            let mut drop = PathBuilder::new();
+            drop.move_to(bx, by - 6.0);
+            drop.quad_to(bx + 5.4, by + 1.0, bx, by + 5.0);
+            drop.quad_to(bx - 5.4, by + 1.0, bx, by - 6.0);
+            drop.close();
+            if let Some(path) = drop.finish() {
+                pixmap.fill_path(&path, &aqua, FillRule::Winding, transform, None);
+            }
+            if let Some(hl) = build_rounded_rect(bx - 1.3, by + 0.6, 1.7, 2.8, 0.8) {
+                pixmap.fill_path(
+                    &hl,
+                    &rgba_paint([230, 255, 250, 200]),
+                    FillRule::Winding,
+                    transform,
+                    None,
+                );
+            }
+            for (i, (ox, oy, r)) in [(-16.0, 8.0, 2.4), (-8.0, 18.0, 1.8), (2.0, 12.0, 2.0)]
+                .iter()
+                .enumerate()
+            {
+                let rise = (pose.anim_t * 14.0 + i as f32 * 4.0) % 14.0;
+                let bubble_x = cx + ox;
+                let bubble_y = cy - half_h + oy - rise;
+                if let Some(circle) = circle_path(bubble_x, bubble_y, *r) {
+                    stroke_ring(pixmap, circle, &aqua_soft, 1.2, transform);
+                }
+            }
+        }
+        PetMood::BreakReminder => {
+            // Steamy mug prop with wavy steam curls and drifting sparkles.
+            let cream = rgba_paint([244, 228, 184, 255]);
+            let steam_paint = rgba_paint([230, 255, 250, 180]);
+            let mx = cx + half_w + 5.0;
+            let my = cy + 6.0;
+            if let Some(mug) = build_rounded_rect(mx, my, 14.0, 12.0, 3.4) {
+                pixmap.fill_path(&mug, &cream, FillRule::Winding, transform, None);
+            }
+            let mut handle = PathBuilder::new();
+            handle.move_to(mx + 6.2, my - 3.0);
+            handle.quad_to(mx + 12.2, my - 2.4, mx + 11.4, my + 1.6);
+            handle.quad_to(mx + 10.8, my + 4.6, mx + 6.4, my + 3.6);
+            stroke_path(pixmap, handle.finish(), &cream, 1.9, transform);
+            for i in 0..3 {
+                let sx = mx - 4.0 + i as f32 * 4.0;
+                let wave = (pose.anim_t * std::f32::consts::TAU + i as f32).sin() * 1.8;
+                let mut steam = PathBuilder::new();
+                steam.move_to(sx, my - 7.5);
+                steam.quad_to(sx + 2.2 + wave, my - 10.5, sx, my - 13.0);
+                steam.quad_to(sx - 2.0 + wave, my - 15.4, sx + 0.6, my - 18.0);
+                stroke_path(pixmap, steam.finish(), &steam_paint, 1.4, transform);
+            }
+            for (i, (sx, sy, r)) in [(-10.0, 16.0, 3.2), (4.0, 22.0, 2.4), (-2.0, 6.0, 2.0)]
+                .iter()
+                .enumerate()
+            {
+                let drift = (pose.anim_t * std::f32::consts::TAU + i as f32 * 1.3).sin() * 2.6;
+                if let Some(star) = build_diamond_spark(
+                    cx + sx + drift,
+                    cy - half_h + sy - pose.anim_t * 4.0,
+                    *r,
+                    *r,
+                ) {
+                    pixmap.fill_path(&star, &mist, FillRule::Winding, transform, None);
+                }
+            }
+        }
+        PetMood::ReminderPing => {
+            // Crisp bell badge floating top-right.
+            let bx = cx + half_w + 6.0;
+            let by = cy - half_h - 2.0;
+            let bell_paint = rgba_paint([230, 255, 250, 255]);
+            let mut bell = PathBuilder::new();
+            bell.move_to(bx, by - 6.0);
+            bell.quad_to(bx + 4.8, by - 5.4, bx + 4.4, by + 0.2);
+            bell.quad_to(bx + 5.0, by + 3.6, bx + 6.2, by + 4.6);
+            bell.line_to(bx - 6.2, by + 4.6);
+            bell.quad_to(bx - 5.0, by + 3.6, bx - 4.4, by + 0.2);
+            bell.quad_to(bx - 4.8, by - 5.4, bx, by - 6.0);
+            bell.close();
+            if let Some(path) = bell.finish() {
+                pixmap.fill_path(&path, &bell_paint, FillRule::Winding, transform, None);
+            }
+            if let Some(clapper) = circle_path(bx, by + 6.2, 1.7) {
+                pixmap.fill_path(&clapper, &bell_paint, FillRule::Winding, transform, None);
+            }
+        }
         PetMood::LateNightOwl => {
             // Minimal flat crescent moon badge floating top-right.
             let mx = cx + half_w + 8.0;
@@ -281,6 +466,37 @@ pub fn draw_props(
             let ry = cy - half_h - 9.0;
             if let Some(ring) = build_rounded_rect(rx, ry, 14.0, 14.0, 7.0) {
                 stroke_path(pixmap, Some(ring), &mist, 1.4, transform);
+            }
+        }
+    }
+
+    // Trailing mint spark dots while gliding across the desktop.
+    if pose.roam_trail > 0.001 {
+        let dir = if pose.roam_dir.abs() < 0.1 {
+            1.0
+        } else {
+            pose.roam_dir.signum()
+        };
+        let trail = pose.roam_trail.clamp(0.0, 1.0);
+        for (i, (dist, dy, r)) in [
+            (8.0_f32, 8.0_f32, 2.6_f32),
+            (16.0, 3.0, 2.0),
+            (23.0, 9.0, 1.5),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let alpha = (trail * (150.0 - i as f32 * 38.0)).clamp(0.0, 255.0) as u8;
+            let sx = cx - dir * (half_w + dist);
+            let sy = cy - half_h + dy;
+            if let Some(dot) = build_diamond_spark(sx, sy, *r, *r) {
+                pixmap.fill_path(
+                    &dot,
+                    &rgba_paint([42, 234, 185, alpha]),
+                    FillRule::Winding,
+                    transform,
+                    None,
+                );
             }
         }
     }
@@ -440,6 +656,46 @@ fn draw_cheek_dashes(
         let bx = cx + side * 12.5;
         draw_line(pixmap, bx - 1.5, cy, bx + 1.5, cy, 1.6, mist, transform);
     }
+}
+
+fn draw_cheek_blush(pixmap: &mut Pixmap, cx: f32, cy: f32, rgba: [u8; 4], transform: Transform) {
+    let paint = rgba_paint(rgba);
+    for side in [-1.0_f32, 1.0_f32] {
+        let bx = cx + side * 12.5;
+        draw_line(pixmap, bx - 2.6, cy, bx - 0.6, cy, 1.6, &paint, transform);
+        draw_line(pixmap, bx + 0.6, cy, bx + 2.6, cy, 1.6, &paint, transform);
+    }
+}
+
+fn rgba_paint(rgba: [u8; 4]) -> Paint<'static> {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+    paint
+}
+
+fn circle_path(cx: f32, cy: f32, r: f32) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    pb.push_circle(cx, cy, r);
+    pb.finish()
+}
+
+fn stroke_ring(
+    pixmap: &mut Pixmap,
+    path: Path,
+    paint: &Paint<'static>,
+    width: f32,
+    transform: Transform,
+) {
+    let stroke = Stroke {
+        width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, paint, &stroke, transform, None);
 }
 
 fn draw_smile(pixmap: &mut Pixmap, mx: f32, my: f32, mint: &Paint<'static>, transform: Transform) {

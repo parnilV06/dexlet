@@ -8,6 +8,8 @@ mod hit_test;
 mod hotkey;
 mod pet;
 mod render;
+mod roam;
+mod toast;
 mod tray;
 mod visibility;
 mod window;
@@ -17,41 +19,49 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::Local;
+use chrono::{Local, Timelike};
 use dexlet_core::ipc::UI_PIPE_NAME;
 use dexlet_core::{
     default_platform_tracker, send_ipc_message, AppSettings, DashboardTab, IpcMessage, IpcServer,
-    PetReaction, PlatformTracker, PomodoroCommand, PomodoroEngine, PomodoroPhase,
-    ReminderScheduler, Storage, ToggleHotkey, UsageTracker, DEFAULT_PIPE_NAME,
+    PetReaction, PlatformTracker, PomodoroCommand, PomodoroEngine, PomodoroPhase, PreviewKind,
+    Reminder, ReminderKind, ReminderScheduler, Storage, ToggleHotkey, UsageTracker,
+    DEFAULT_PIPE_NAME,
 };
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalPosition;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::drag::{DragController, ReleaseOutcome};
-use crate::hit_test::{is_inside_canvas_logical, screen_cursor_to_local_logical};
+use crate::hit_test::{is_inside_canvas_logical_sized, screen_cursor_to_local_logical};
 use crate::hotkey::HotkeyService;
 use crate::pet::{PetContext, PetStateMachine};
 use crate::render::pill::PillState;
+use crate::render::toast::{ToastVisual, TOAST_CANVAS_LOGICAL_H};
 use crate::render::{OverlayRenderer, MASCOT_ANCHOR_X, MASCOT_ANCHOR_Y};
+use crate::roam::{RoamCancel, RoamFrame, RoamGuards, RoamState};
+use crate::toast::{ToastAction, ToastItem, ToastState};
 use crate::tray::{OverlayTray, TrayAction};
 use crate::visibility::VisibilityState;
 use crate::window::{
-    logical_work_offset, logical_work_size, popover_placement, work_area_for_point,
-    POPOVER_WINDOW_H, POPOVER_WINDOW_W,
+    logical_work_offset, logical_work_size, popover_placement, toast_placement,
+    work_area_for_point, CANVAS_LOGICAL_SIZE, POPOVER_WINDOW_H, POPOVER_WINDOW_W,
 };
 
 const ENGINE_TICK_INTERVAL: Duration = Duration::from_secs(1);
 const REMINDER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const KEY_BREAK_NUDGE_MINS: &str = "break_nudge_mins";
 const HITTEST_POLL_INSIDE: Duration = Duration::from_millis(30);
 const HITTEST_POLL_OUTSIDE: Duration = Duration::from_millis(100);
 
 /// Mascot footprint in logical overlay pixels used as the popover anchor.
 const MASCOT_FOOTPRINT_W: f64 = 56.0;
 const MASCOT_FOOTPRINT_H: f64 = 52.0;
+
+/// Current glide environment: `(home top-left, window size, monitor work area)`.
+type RoamEnv = ((i32, i32), (i32, i32), window::WorkArea);
 
 /// Events forwarded to the `winit` event loop from background threads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +131,13 @@ struct OverlayApp {
     popover_open_tab: Option<DashboardTab>,
     needs_onboarding: bool,
     onboarding_opened: bool,
+    toast: ToastState,
+    toast_canvas_active: bool,
+    roam: RoamState,
+    roam_home: Option<(i32, i32)>,
+    roam_frame: Option<RoamFrame>,
+    break_nudge_mins: u64,
+    motion_calm: bool,
 }
 
 impl OverlayApp {
@@ -133,6 +150,17 @@ impl OverlayApp {
         let tray = OverlayTray::new(hotkey_preset);
         let needs_onboarding = storage.get_pet_profile().ok().flatten().is_none();
         let ipc_server = IpcServer::start_default().ok();
+        let break_nudge_mins = storage
+            .get_setting(KEY_BREAK_NUDGE_MINS)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let motion_calm = storage
+            .get_setting("motion_style")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.eq_ignore_ascii_case("calm"));
 
         Self {
             storage,
@@ -167,6 +195,13 @@ impl OverlayApp {
             popover_open_tab: None,
             needs_onboarding,
             onboarding_opened: false,
+            toast: ToastState::new(now),
+            toast_canvas_active: false,
+            roam: RoamState::new(now),
+            roam_home: None,
+            roam_frame: None,
+            break_nudge_mins,
+            motion_calm,
         }
     }
 
@@ -176,6 +211,258 @@ impl OverlayApp {
             .ok()
             .flatten()
             .map(|p| (p.anchor_x, p.anchor_y))
+    }
+
+    fn enqueue_reminder_toast(&mut self, reminder: &Reminder, now: Instant) {
+        self.pet.wake();
+        let item = ToastItem {
+            title: reminder.title.clone(),
+            subtitle: reminder_toast_subtitle(reminder),
+            kind: reminder.kind,
+        };
+        self.toast.enqueue(item, now);
+        self.pet.trigger_reminder_mood(reminder.kind, now);
+    }
+
+    fn handle_toast_action(&mut self, action: ToastAction, now: Instant) {
+        if self.toast.apply(action, now).is_some() {
+            match action {
+                ToastAction::Done => self.pet.trigger_reaction(PetReaction::TaskComplete, now),
+                ToastAction::Snooze => self.pet.trigger_pet_clicked(now),
+                ToastAction::Dismiss => {}
+            }
+        }
+    }
+
+    fn perform_preview(&mut self, preview: PreviewKind, now: Instant) {
+        match preview {
+            PreviewKind::Water => {
+                self.toast.enqueue(
+                    ToastItem {
+                        title: "Time to drink water".to_owned(),
+                        subtitle: "Preview · Every 1 hr".to_owned(),
+                        kind: ReminderKind::Water,
+                    },
+                    now,
+                );
+                self.pet.trigger_reminder_mood(ReminderKind::Water, now);
+            }
+            PreviewKind::Break => {
+                self.toast.enqueue(
+                    ToastItem {
+                        title: "Take a stretch break".to_owned(),
+                        subtitle: "Preview · Every 1 hr".to_owned(),
+                        kind: ReminderKind::Break,
+                    },
+                    now,
+                );
+                self.pet.trigger_reminder_mood(ReminderKind::Break, now);
+            }
+            PreviewKind::Glide => self.preview_glide(now),
+        }
+    }
+
+    fn preview_glide(&mut self, now: Instant) {
+        if self.roam.is_active() {
+            return;
+        }
+        let Some((home, win, area)) = self.current_roam_env() else {
+            return;
+        };
+        let mut guards = self.roam_guards();
+        // Preview is an explicit user action from Settings: ignore the idle
+        // interval, popover-open guard, and Focus guard, but never glide while
+        // hidden or in Calm mode.
+        guards.awake = true;
+        guards.popover_open = false;
+        guards.roam_enabled = true;
+        guards.toast_active = false;
+        guards.focus_active = false;
+        guards.dragging = false;
+        if !guards.can_start() {
+            return;
+        }
+        if self.roam.trigger_now(now, home, win, area, &guards) {
+            self.roam_home = Some(home);
+            if let Some(frame) = self.roam.tick(now, home, win, area, &guards) {
+                self.apply_roam_frame(frame);
+            }
+        }
+    }
+
+    fn current_roam_env(&self) -> Option<RoamEnv> {
+        let window = self.window.as_ref()?;
+        let outer = window.outer_position().ok()?;
+        let inner = window.inner_size();
+        let scale = window.scale_factor();
+        let center = (
+            outer.x + (f64::from(MASCOT_ANCHOR_X) * scale).round() as i32,
+            outer.y + (f64::from(MASCOT_ANCHOR_Y) * scale).round() as i32,
+        );
+        let area = work_area_for_point(center);
+        Some((
+            (outer.x, outer.y),
+            (inner.width as i32, inner.height as i32),
+            area,
+        ))
+    }
+
+    fn roam_guards(&self) -> RoamGuards {
+        let phase = self.pomodoro.phase();
+        RoamGuards {
+            awake: !self.pet.is_manual_sleep() && !self.pet_ctx.is_deep_sleep,
+            visible: self.visibility.is_visible(),
+            manual_hidden: self.visibility.manual_hidden(),
+            fullscreen_suppressed: self.visibility.fullscreen_detected()
+                && !self.visibility.summoned_over_fullscreen(),
+            popover_open: self.popover_open_tab.is_some(),
+            dragging: self.drag.is_dragging(),
+            toast_active: self.toast.is_active(),
+            roam_enabled: self.settings.idle_roam_enabled,
+            calm_mode: self.motion_calm,
+            focus_active: matches!(phase, PomodoroPhase::Focus),
+        }
+    }
+
+    fn apply_roam_frame(&mut self, frame: RoamFrame) {
+        if let Some(window) = self.window.as_ref() {
+            window.set_outer_position(PhysicalPosition::new(frame.x, frame.y));
+        }
+        self.roam_frame = Some(frame);
+    }
+
+    fn cancel_roam(&mut self, now: Instant, mode: RoamCancel) {
+        if !self.roam.is_active() {
+            return;
+        }
+        let fallback_home = self
+            .roam_home
+            .or_else(|| self.saved_anchor())
+            .unwrap_or((0, 0));
+        if let Some(pos) = self.roam.cancel(now, mode, fallback_home) {
+            self.roam_frame = None;
+            self.roam_home = None;
+            if let Some(window) = self.window.as_ref() {
+                window.set_outer_position(PhysicalPosition::new(pos.0, pos.1));
+            }
+            self.reanchor_popover();
+        }
+    }
+
+    /// Advance Desktop Glide. Never writes the saved anchor; returns the
+    /// window to its exact resting anchor on completion or cancellation.
+    fn tick_roam(&mut self, now: Instant) {
+        let guards = self.roam_guards();
+        if self.roam.is_active() {
+            let must_cancel = !guards.awake
+                || guards.manual_hidden
+                || !guards.visible
+                || guards.fullscreen_suppressed
+                || guards.popover_open
+                || guards.dragging
+                || guards.calm_mode
+                || self.pomodoro.phase() == PomodoroPhase::Focus;
+            if must_cancel {
+                let mode = if guards.popover_open {
+                    RoamCancel::GlideHome
+                } else {
+                    RoamCancel::SnapHome
+                };
+                self.cancel_roam(now, mode);
+                return;
+            }
+            let Some(origin_home) = self.roam_home else {
+                self.cancel_roam(now, RoamCancel::SnapHome);
+                return;
+            };
+            let Some((_, win, area)) = self.current_roam_env() else {
+                self.cancel_roam(now, RoamCancel::SnapHome);
+                return;
+            };
+            match self.roam.tick(now, origin_home, win, area, &guards) {
+                Some(frame) => self.apply_roam_frame(frame),
+                None => {
+                    self.roam_frame = None;
+                    self.roam_home = None;
+                    if let Some(window) = self.window.as_ref() {
+                        window.set_outer_position(PhysicalPosition::new(
+                            origin_home.0,
+                            origin_home.1,
+                        ));
+                    }
+                    self.reanchor_popover();
+                }
+            }
+            return;
+        }
+
+        if !self.visibility.is_visible() || guards.dragging {
+            return;
+        }
+        let Some(due) = self.roam.next_at() else {
+            return;
+        };
+        if now < due || !guards.can_start() {
+            return;
+        }
+        let Some((home, win, area)) = self.current_roam_env() else {
+            return;
+        };
+        self.roam_home = Some(home);
+        match self.roam.tick(now, home, win, area, &guards) {
+            Some(frame) => self.apply_roam_frame(frame),
+            None => self.roam_home = None,
+        }
+    }
+
+    fn current_toast_visual(&self) -> Option<ToastVisual> {
+        if !self.visibility.is_visible() {
+            return None;
+        }
+        let item = self.toast.active()?;
+        let window = self.window.as_ref()?;
+        let outer = window.outer_position().ok()?;
+        let scale = window.scale_factor();
+        let center = (
+            outer.x + (f64::from(MASCOT_ANCHOR_X) * scale).round() as i32,
+            outer.y + (f64::from(MASCOT_ANCHOR_Y) * scale).round() as i32,
+        );
+        let area = work_area_for_point(center);
+        let placement = toast_placement((outer.x, outer.y), scale, MASCOT_ANCHOR_Y, area);
+        Some(ToastVisual {
+            title: item.title.clone(),
+            subtitle: item.subtitle.clone(),
+            kind: item.kind,
+            queued: self.toast.queued_count().min(9) as u32,
+            placement,
+        })
+    }
+
+    fn sync_toast_canvas(&mut self, display_allowed: bool) {
+        let want = display_allowed && self.toast.is_active();
+        if want == self.toast_canvas_active {
+            return;
+        }
+        let height = if want {
+            f64::from(TOAST_CANVAS_LOGICAL_H)
+        } else {
+            CANVAS_LOGICAL_SIZE
+        };
+        if let Some(window) = self.window.as_ref() {
+            let _ = window.request_inner_size(LogicalSize::new(CANVAS_LOGICAL_SIZE, height));
+        }
+        self.toast_canvas_active = want;
+    }
+
+    fn tick_toast(&mut self, now: Instant) {
+        let display_allowed = self.visibility.is_visible();
+        let (lx, ly) = self.resolve_local_logical_cursor();
+        let hovered = self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.toast_contains(lx, ly));
+        let _ = self.toast.tick(now, hovered, display_allowed);
+        self.sync_toast_canvas(display_allowed);
     }
 
     fn render_frame(&mut self) {
@@ -222,6 +509,13 @@ impl OverlayApp {
 
     fn should_hit_logical(&self, lx: f64, ly: f64, scale: f64) -> bool {
         if self.drag.is_dragging() {
+            return true;
+        }
+        if self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.toast_contains(lx, ly))
+        {
             return true;
         }
         if self.renderer.as_ref().is_some_and(|r| r.pill().hit(lx, ly)) {
@@ -284,7 +578,12 @@ impl OverlayApp {
             return HITTEST_POLL_OUTSIDE;
         };
 
-        let inside = is_inside_canvas_logical(lx, ly);
+        let (canvas_w, canvas_h) = self.renderer.as_ref().map_or(
+            (CANVAS_LOGICAL_SIZE as f32, CANVAS_LOGICAL_SIZE as f32),
+            |r| r.canvas_logical_size(),
+        );
+        let inside =
+            is_inside_canvas_logical_sized(lx, ly, f64::from(canvas_w), f64::from(canvas_h));
         if inside {
             self.last_cursor_local = (lx * scale, ly * scale);
             let is_hit = self.should_hit_logical(lx, ly, scale);
@@ -389,6 +688,7 @@ impl OverlayApp {
     }
 
     fn open_popover(&mut self, tab: DashboardTab) {
+        self.cancel_roam(Instant::now(), RoamCancel::SnapHome);
         let Some((dx, dy, work_w, work_h)) = self.compute_anchor() else {
             return;
         };
@@ -455,6 +755,9 @@ impl OverlayApp {
     /// `HWND_TOPMOST` and collapsing the popover whenever Dexlet hides.
     fn apply_visibility(&mut self, now: Instant) {
         let visible = self.visibility.is_visible();
+        if !visible {
+            self.cancel_roam(now, RoamCancel::SnapHome);
+        }
         if !visible && self.popover_open_tab.is_some() {
             self.close_popover();
         }
@@ -584,6 +887,7 @@ impl OverlayApp {
                 let _ = self
                     .pomodoro
                     .start_focus(now, &self.storage, &self.settings);
+                self.cancel_roam(now, RoamCancel::SnapHome);
             }
             PomodoroCommand::Pause => self.pomodoro.pause(now),
             PomodoroCommand::Resume => self.pomodoro.resume(now),
@@ -640,6 +944,13 @@ impl OverlayApp {
                 IpcMessage::SettingsUpdated => {
                     settings_changed = true;
                 }
+                IpcMessage::RemindersUpdated => {
+                    self.last_reminder_check =
+                        now.checked_sub(REMINDER_CHECK_INTERVAL).unwrap_or(now);
+                }
+                IpcMessage::TriggerPreview { preview } => {
+                    self.perform_preview(preview, now);
+                }
                 IpcMessage::FocusTab { .. }
                 | IpcMessage::OpenPopover { .. }
                 | IpcMessage::OpenOnboarding { .. }
@@ -659,6 +970,19 @@ impl OverlayApp {
                 let _ = profile;
                 self.needs_onboarding = false;
             }
+            self.break_nudge_mins = self
+                .storage
+                .get_setting(KEY_BREAK_NUDGE_MINS)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            self.motion_calm = self
+                .storage
+                .get_setting("motion_style")
+                .ok()
+                .flatten()
+                .is_some_and(|v| v.eq_ignore_ascii_case("calm"));
             let preset = self.storage.load_toggle_hotkey().unwrap_or_default();
             self.apply_hotkey(preset);
             self.apply_visibility(now);
@@ -676,10 +1000,18 @@ impl OverlayApp {
             TrayAction::ToggleVisibility => self.toggle_visibility(now),
             TrayAction::TogglePomodoro => self.handle_pomodoro_command(PomodoroCommand::Toggle),
             TrayAction::ToggleSleep => {
-                self.pet.toggle_manual_sleep();
+                let sleeping = self.pet.toggle_manual_sleep();
+                if sleeping {
+                    self.cancel_roam(now, RoamCancel::SnapHome);
+                }
                 self.update_pet_pose(now);
             }
             TrayAction::ResetPosition => {
+                if self.roam.is_active() {
+                    self.cancel_roam(now, RoamCancel::SnapHome);
+                }
+                self.roam_frame = None;
+                self.roam_home = None;
                 let area = window::primary_work_area();
                 let (w, h) = self.window.as_ref().map_or((240, 240), |win| {
                     let s = win.inner_size();
@@ -731,19 +1063,38 @@ impl OverlayApp {
 
         if now.saturating_duration_since(self.last_reminder_check) >= REMINDER_CHECK_INTERVAL {
             self.last_reminder_check = now;
+            let break_reminder_enabled = self.storage.list_reminders().ok().is_some_and(|list| {
+                list.iter()
+                    .any(|r| r.enabled && r.kind == ReminderKind::Break)
+            });
             if let Ok(due) = self.reminders.evaluate_due(Local::now(), &self.storage) {
-                if !due.is_empty() {
-                    self.pet.trigger_reaction(PetReaction::ReminderPing, now);
+                for reminder in &due {
+                    self.enqueue_reminder_toast(reminder, now);
                 }
             }
-            if self
-                .reminders
-                .should_trigger_break_nudge(self.continuous_active_secs, &self.settings)
-            {
-                self.pet_ctx.break_nudge_active = true;
-            } else if self.continuous_active_secs == 0 {
-                self.pet_ctx.break_nudge_active = false;
+            // Reconcile the legacy Stretch break nudge with the default
+            // "Take a break" reminder so the user is never alerted twice.
+            if !break_reminder_enabled && self.break_nudge_mins > 0 {
+                if self.reminders.should_trigger_break_nudge_mins(
+                    self.continuous_active_secs,
+                    self.break_nudge_mins,
+                ) {
+                    self.pet.wake();
+                    self.toast.enqueue(
+                        ToastItem {
+                            title: "Time to stretch".to_owned(),
+                            subtitle: "Take a break".to_owned(),
+                            kind: ReminderKind::Break,
+                        },
+                        now,
+                    );
+                    self.pet.trigger_reminder_mood(ReminderKind::Break, now);
+                }
+            } else {
+                // Reset the legacy streak timer while a Break reminder handles breaks.
+                let _ = self.reminders.should_trigger_break_nudge_mins(0, 0);
             }
+            self.pet_ctx.break_nudge_active = false;
         }
     }
 
@@ -768,6 +1119,19 @@ impl OverlayApp {
 
         self.pet_ctx.pomodoro_phase = self.pomodoro.phase();
         self.pet_ctx.completed_focus_blocks = self.pomodoro.completed_focus_blocks();
+        self.pet_ctx.popover_open = self.popover_open_tab.is_some();
+        self.pet_ctx.toast_active = self.toast.is_active();
+        if let Some(frame) = self.roam_frame {
+            self.pet_ctx.roam_active = self.roam.is_active();
+            self.pet_ctx.roam_tilt_deg = frame.tilt_deg;
+            self.pet_ctx.roam_trail = frame.trail;
+            self.pet_ctx.roam_dir = frame.dir;
+        } else {
+            self.pet_ctx.roam_active = false;
+            self.pet_ctx.roam_tilt_deg = 0.0;
+            self.pet_ctx.roam_trail = 0.0;
+            self.pet_ctx.roam_dir = 0.0;
+        }
         self.pet_ctx.cursor_delta = self
             .mascot_screen_center()
             .zip(self.platform.cursor_position())
@@ -775,16 +1139,20 @@ impl OverlayApp {
 
         let pose = self.pet.tick(now, Local::now(), &self.pet_ctx);
         let pill = self.pill_state();
+        let toast_visual = self.current_toast_visual();
         if let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.window.as_ref()) {
             let pose_changed = renderer.set_pose(pose);
             let pill_changed = renderer.set_pill(pill);
-            if pose_changed || pill_changed {
+            let toast_changed = renderer.set_toast(toast_visual);
+            if pose_changed || pill_changed || toast_changed {
                 window.request_redraw();
             }
         }
     }
 
     fn handle_left_press(&mut self) {
+        // Any click on the pet aborts an active glide back to its resting anchor.
+        self.cancel_roam(Instant::now(), RoamCancel::SnapHome);
         let _ = self.resolve_local_logical_cursor();
         let Some(window) = self.window.as_ref() else {
             return;
@@ -820,21 +1188,37 @@ impl OverlayApp {
         match self.drag.on_release(now, window_pos, win_w, win_h, area) {
             ReleaseOutcome::None => {}
             ReleaseOutcome::Click => {
-                let pill_hit = self
-                    .renderer
-                    .as_ref()
-                    .is_some_and(|renderer| renderer.pill().hit(lx, ly));
-                match pet_click_action(
-                    self.needs_onboarding,
-                    pill_hit,
-                    self.popover_open_tab.is_some(),
-                ) {
-                    PetClick::Onboarding => {
-                        self.onboarding_opened = true;
-                        self.open_onboarding();
+                let toast_hit = self.renderer.as_ref().and_then(|renderer| {
+                    if let Some(action) = renderer.toast_action_at(lx, ly) {
+                        Some(Some(action))
+                    } else if renderer.toast_contains(lx, ly) {
+                        Some(None)
+                    } else {
+                        None
                     }
-                    PetClick::ClosePopover => self.close_popover(),
-                    PetClick::OpenTab(tab) => self.open_popover(tab),
+                });
+                if let Some(action) = toast_hit {
+                    if let Some(action) = action {
+                        self.handle_toast_action(action, now);
+                    }
+                    self.update_pet_pose(now);
+                } else {
+                    let pill_hit = self
+                        .renderer
+                        .as_ref()
+                        .is_some_and(|renderer| renderer.pill().hit(lx, ly));
+                    match pet_click_action(
+                        self.needs_onboarding,
+                        pill_hit,
+                        self.popover_open_tab.is_some(),
+                    ) {
+                        PetClick::Onboarding => {
+                            self.onboarding_opened = true;
+                            self.open_onboarding();
+                        }
+                        PetClick::ClosePopover => self.close_popover(),
+                        PetClick::OpenTab(tab) => self.open_popover(tab),
+                    }
                 }
             }
             ReleaseOutcome::DoubleClick => {
@@ -1045,14 +1429,62 @@ impl ApplicationHandler<UserEvent> for OverlayApp {
             self.next_engine_tick = now + ENGINE_TICK_INTERVAL;
         }
 
+        self.tick_roam(now);
+        self.tick_toast(now);
         self.tick_pomodoro(now);
         self.update_pet_pose(now);
 
-        let next_wakeup = self
+        let mut next_wakeup = self
             .next_engine_tick
             .min(self.next_hittest_poll)
             .min(self.pet.next_wakeup(now));
+        if let Some(at) = self.roam.next_wakeup(now) {
+            next_wakeup = next_wakeup.min(at);
+        }
+        if self.visibility.is_visible() {
+            if let Some(at) = self.toast.next_deadline(now) {
+                next_wakeup = next_wakeup.min(at);
+            }
+        }
         event_loop.set_control_flow(ControlFlow::WaitUntil(next_wakeup));
+    }
+}
+
+fn format_clock_12h(hour: u32, minute: u32) -> String {
+    let (h12, suffix) = match hour {
+        0 => (12, "AM"),
+        1..=11 => (hour, "AM"),
+        12 => (12, "PM"),
+        _ => (hour - 12, "PM"),
+    };
+    format!("{h12}:{minute:02} {suffix}")
+}
+
+fn reminder_toast_subtitle(reminder: &Reminder) -> String {
+    match reminder.repeat_rule.as_deref().map(str::trim) {
+        Some("daily") => "Daily".to_owned(),
+        Some("weekdays") => "Weekdays".to_owned(),
+        Some(rule) => match rule
+            .strip_prefix("hourly_interval:")
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+        {
+            Some(mins) if mins > 0 => {
+                let hours = mins / 60;
+                let rem = mins % 60;
+                match (hours, rem) {
+                    (0, m) => format!("Every {m} min"),
+                    (h, 0) => format!("Every {h} hr"),
+                    (h, m) => format!("Every {h} hr {m} min"),
+                }
+            }
+            _ => "Reminder".to_owned(),
+        },
+        None => chrono::DateTime::parse_from_rfc3339(&reminder.trigger_at)
+            .map(|dt| {
+                let local = dt.with_timezone(&Local);
+                format_clock_12h(local.hour(), local.minute())
+            })
+            .unwrap_or_else(|_| reminder.trigger_at.clone()),
     }
 }
 

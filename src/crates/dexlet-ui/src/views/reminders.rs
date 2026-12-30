@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, TimeZone, Timelike};
 use cpui::{IconName, Style, Ui};
-use dexlet_core::Reminder;
+use dexlet_core::{Reminder, ReminderKind};
 
 use crate::theme::{DANGER, MINT, MUTED_SLATE, ROW_TINT, SLATE_TEXT};
 use crate::views::{row_style, CONTENT_HEIGHT};
@@ -12,7 +12,8 @@ use crate::views::{row_style, CONTENT_HEIGHT};
 pub const PRESET_MINUTES: [i64; 4] = [15, 30, 60, 180];
 
 /// Quick interval presets for the `Every` mode: `(label, value, unit)`.
-pub const INTERVAL_PRESETS: [(&str, &str, IntervalUnit); 4] = [
+pub const INTERVAL_PRESETS: [(&str, &str, IntervalUnit); 5] = [
+    ("1m", "1", IntervalUnit::Minutes),
     ("15m", "15", IntervalUnit::Minutes),
     ("30m", "30", IntervalUnit::Minutes),
     ("1h", "1", IntervalUnit::Hours),
@@ -69,14 +70,36 @@ pub struct ReminderDraft<'a> {
     pub time_input: &'a mut String,
     pub interval_value: &'a mut String,
     pub interval_unit: &'a mut IntervalUnit,
+    pub kind: &'a mut ReminderKind,
 }
 
 /// Actions emitted from the Reminders view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReminderAction {
     Add,
+    Save,
+    CancelEdit,
+    Edit(i64),
     Toggle(i64),
     Delete(i64),
+}
+
+/// Repeat selector index for a stored repeat rule (`Once=0`, `Daily=1`, `Weekdays=2`).
+pub fn repeat_index_for_rule(rule: Option<&str>) -> u8 {
+    match rule.map(str::trim) {
+        Some("daily") => 1,
+        Some("weekdays") => 2,
+        _ => 0,
+    }
+}
+
+/// Custom `Every` fields `(value, unit)` for an interval in minutes.
+pub fn interval_fields_for_minutes(mins: u32) -> (String, IntervalUnit) {
+    if mins >= 60 && mins % 60 == 0 {
+        ((mins / 60).to_string(), IntervalUnit::Hours)
+    } else {
+        (mins.max(1).to_string(), IntervalUnit::Minutes)
+    }
 }
 
 /// Repeat rule for the `Once | Daily | Weekdays` selector (index 0..=2).
@@ -342,6 +365,7 @@ pub fn show_reminders(
     items: &[Reminder],
     now: DateTime<Local>,
     draft: ReminderDraft<'_>,
+    editing: bool,
 ) -> Option<ReminderAction> {
     let ReminderDraft {
         title,
@@ -351,6 +375,7 @@ pub fn show_reminders(
         time_input,
         interval_value,
         interval_unit,
+        kind,
     } = draft;
     let mut action = None;
 
@@ -379,16 +404,42 @@ pub fn show_reminders(
                     .w_fill()
                     .submitted();
                 if submitted && can_add {
-                    action = Some(ReminderAction::Add);
+                    action = Some(if editing {
+                        ReminderAction::Save
+                    } else {
+                        ReminderAction::Add
+                    });
                 }
                 let add = ui
-                    .button("Add reminder")
+                    .button(if editing {
+                        "Save reminder"
+                    } else {
+                        "Add reminder"
+                    })
                     .icon_only()
-                    .icon(IconName::Plus)
-                    .tooltip("Add reminder");
+                    .icon(if editing {
+                        IconName::Check
+                    } else {
+                        IconName::Plus
+                    })
+                    .tooltip(if editing { "Save" } else { "Add reminder" });
                 let add = if can_add { add.primary() } else { add };
                 if add.disabled(!can_add).clicked() {
-                    action = Some(ReminderAction::Add);
+                    action = Some(if editing {
+                        ReminderAction::Save
+                    } else {
+                        ReminderAction::Add
+                    });
+                }
+                if editing
+                    && ui
+                        .button("Cancel")
+                        .ghost()
+                        .small()
+                        .tooltip("Cancel edit")
+                        .clicked()
+                {
+                    action = Some(ReminderAction::CancelEdit);
                 }
             });
 
@@ -437,7 +488,11 @@ pub fn show_reminders(
                                 .aria_label("Time")
                                 .submitted();
                             if typed && can_add {
-                                action = Some(ReminderAction::Add);
+                                action = Some(if editing {
+                                    ReminderAction::Save
+                                } else {
+                                    ReminderAction::Add
+                                });
                             }
                             let current = parse_clock_time(time_input);
                             for chip in TIME_CHIPS {
@@ -494,6 +549,19 @@ pub fn show_reminders(
                     }
                 }
 
+                // Animation style selector: General / Water / Break.
+                ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text("Style").text_sm().text_color(SLATE_TEXT);
+                    ui.segmented(kind)
+                        .small()
+                        .aria_label("Reminder style")
+                        .children(|group| {
+                            for k in ReminderKind::ALL {
+                                group.item(k, k.label());
+                            }
+                        });
+                });
+
                 // Live preview line, or a subtle inline validation hint.
                 match &schedule {
                     Ok(planned) => {
@@ -530,9 +598,7 @@ pub fn show_reminders(
 
                         ui.key(id, |ui| {
                             ui.container(row_style()).children(|ui| {
-                                ui.icon(IconName::AlarmClock)
-                                    .size(15)
-                                    .text_color(if item.enabled { MINT } else { MUTED_SLATE });
+                                style_badge(ui, item.kind, item.enabled);
                                 ui.column().w_fill().gap(2).children(|ui| {
                                     ui.text(&item.title).font_medium().truncate();
                                     ui.row().gap(6).items_center().children(|ui| {
@@ -547,6 +613,17 @@ pub fn show_reminders(
                                     .changed()
                                 {
                                     action = Some(ReminderAction::Toggle(id));
+                                }
+                                if ui
+                                    .button("Edit reminder")
+                                    .ghost()
+                                    .small()
+                                    .icon_only()
+                                    .icon(IconName::Edit)
+                                    .tooltip("Edit")
+                                    .clicked()
+                                {
+                                    action = Some(ReminderAction::Edit(id));
                                 }
                                 if ui
                                     .button("Delete reminder")
@@ -567,6 +644,17 @@ pub fn show_reminders(
         });
 
     action
+}
+
+fn style_badge(ui: &mut Ui<'_>, kind: ReminderKind, enabled: bool) {
+    let icon = match kind {
+        ReminderKind::General => IconName::Bell,
+        ReminderKind::Water => IconName::Droplet,
+        ReminderKind::Break => IconName::Coffee,
+    };
+    ui.icon(icon)
+        .size(15)
+        .text_color(if enabled { MINT } else { MUTED_SLATE });
 }
 
 fn repeat_selector(ui: &mut Ui<'_>, repeat_idx: &mut u8) {
@@ -650,6 +738,32 @@ mod tests {
         );
         assert_eq!(interval_repeat_rule(60), "hourly_interval:60");
         assert_eq!(interval_repeat_rule(120), "hourly_interval:120");
+        // 1-minute trial intervals are valid and serialize cleanly.
+        assert_eq!(parse_interval_minutes("1", IntervalUnit::Minutes), Some(1));
+        assert_eq!(interval_repeat_rule(1), "hourly_interval:1");
+        assert_eq!(interval_phrase(1), "1 min");
+        assert_eq!(
+            humanize_repeat_rule(Some("hourly_interval:1")),
+            "Every 1 min"
+        );
+        assert!(INTERVAL_PRESETS
+            .iter()
+            .any(|(_, v, u)| *v == "1" && *u == IntervalUnit::Minutes));
+
+        let now = fixed_now();
+        let trial = build_reminder_schedule(
+            ReminderMode::Every,
+            now,
+            0,
+            0,
+            "1:00 PM",
+            "1",
+            IntervalUnit::Minutes,
+        )
+        .unwrap();
+        assert_eq!(trial.repeat_rule.as_deref(), Some("hourly_interval:1"));
+        assert_eq!(trial.trigger_at, now + chrono::Duration::minutes(1));
+        assert_eq!(trial.preview, "Every 1 min · Next at 10:01 AM");
 
         assert_eq!(parse_interval_minutes("0", IntervalUnit::Minutes), None);
         assert_eq!(parse_interval_minutes("", IntervalUnit::Minutes), None);
@@ -789,5 +903,26 @@ mod tests {
         assert_eq!(repeat_rule_for_index(1), Some("daily"));
         assert_eq!(repeat_rule_for_index(2), Some("weekdays"));
         assert_eq!(repeat_rule_for_index(3), None);
+
+        assert_eq!(repeat_index_for_rule(None), 0);
+        assert_eq!(repeat_index_for_rule(Some("daily")), 1);
+        assert_eq!(repeat_index_for_rule(Some("weekdays")), 2);
+        assert_eq!(repeat_index_for_rule(Some("hourly_interval:1")), 0);
+        assert_eq!(
+            interval_fields_for_minutes(60),
+            ("1".to_owned(), IntervalUnit::Hours)
+        );
+        assert_eq!(
+            interval_fields_for_minutes(120),
+            ("2".to_owned(), IntervalUnit::Hours)
+        );
+        assert_eq!(
+            interval_fields_for_minutes(1),
+            ("1".to_owned(), IntervalUnit::Minutes)
+        );
+        assert_eq!(
+            interval_fields_for_minutes(45),
+            ("45".to_owned(), IntervalUnit::Minutes)
+        );
     }
 }

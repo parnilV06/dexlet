@@ -7,13 +7,13 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as ChronoDuration, Local};
+use chrono::{Duration as ChronoDuration, Local, Timelike};
 use cpui::{App, AppControl, IconName, Key, Style, Ui, Window};
 use dexlet_core::db::sanitize_pet_name;
 use dexlet_core::{
     send_ipc_message, AppSettings, AppUsageSummary, DashboardTab, IpcMessage, IpcServer, Note,
-    PetReaction, PomodoroCommand, PomodoroPhase, Reminder, Storage, TodoItem, ToggleHotkey,
-    DEFAULT_PIPE_NAME, UI_PIPE_NAME,
+    PetReaction, PomodoroCommand, PomodoroPhase, Reminder, ReminderKind, Storage, TodoItem,
+    ToggleHotkey, DEFAULT_PIPE_NAME, UI_PIPE_NAME,
 };
 
 use crate::autostart;
@@ -22,7 +22,8 @@ use crate::theme::{format_mm_ss, GLASS, GLASS_SOFT, MINT, MIST, MUTED_SLATE, RIM
 use crate::views::focus::{show_focus, FocusAction, FocusData};
 use crate::views::notes::{show_notes, NoteAction, NotesMode};
 use crate::views::reminders::{
-    build_reminder_schedule, show_reminders, IntervalUnit, ReminderAction, ReminderDraft,
+    build_reminder_schedule, format_clock_12h, interval_fields_for_minutes, parse_trigger_local,
+    repeat_index_for_rule, show_reminders, IntervalUnit, ReminderAction, ReminderDraft,
     ReminderMode,
 };
 use crate::views::settings::{show_settings, SettingsAction, POMODORO_PRESETS};
@@ -139,6 +140,8 @@ pub struct DashboardApp {
     reminder_time_input: String,
     reminder_interval_value: String,
     reminder_interval_unit: IntervalUnit,
+    reminder_kind: ReminderKind,
+    editing_reminder: Option<i64>,
     // Settings
     pet_name_input: String,
     break_nudge_mins: u64,
@@ -246,6 +249,8 @@ impl DashboardApp {
             reminder_time_input: "1:00 PM".to_owned(),
             reminder_interval_value: "1".to_owned(),
             reminder_interval_unit: IntervalUnit::Hours,
+            reminder_kind: ReminderKind::General,
+            editing_reminder: None,
             break_nudge_mins,
             autostart_enabled,
             toggle_hotkey,
@@ -485,6 +490,49 @@ impl DashboardApp {
         let _ = send_ipc_message(DEFAULT_PIPE_NAME, &IpcMessage::SettingsUpdated);
     }
 
+    fn notify_reminders_updated(&self) {
+        let _ = send_ipc_message(DEFAULT_PIPE_NAME, &IpcMessage::RemindersUpdated);
+    }
+
+    fn clear_reminder_draft(&mut self) {
+        self.reminder_title.clear();
+        self.reminder_mode = ReminderMode::In;
+        self.reminder_preset_idx = 0;
+        self.reminder_repeat_idx = 0;
+        self.reminder_time_input = "1:00 PM".to_owned();
+        self.reminder_interval_value = "1".to_owned();
+        self.reminder_interval_unit = IntervalUnit::Hours;
+        self.reminder_kind = ReminderKind::General;
+        self.editing_reminder = None;
+    }
+
+    fn load_reminder_draft(&mut self, id: i64) {
+        let Some(reminder) = self.reminders.iter().find(|r| r.id == id).cloned() else {
+            return;
+        };
+        self.editing_reminder = Some(id);
+        self.reminder_title = reminder.title.clone();
+        self.reminder_kind = reminder.kind;
+        let rule = reminder.repeat_rule.as_deref().map(str::trim);
+        self.reminder_repeat_idx = repeat_index_for_rule(rule);
+        if let Some(mins) = rule
+            .and_then(|r| r.strip_prefix("hourly_interval:"))
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .filter(|m| *m > 0)
+        {
+            let (value, unit) = interval_fields_for_minutes(mins);
+            self.reminder_mode = ReminderMode::Every;
+            self.reminder_interval_value = value;
+            self.reminder_interval_unit = unit;
+        } else {
+            self.reminder_mode = ReminderMode::AtTime;
+            let time = parse_trigger_local(&reminder.trigger_at)
+                .map(|dt| format_clock_12h(dt.hour(), dt.minute()))
+                .unwrap_or_else(|| "1:00 PM".to_owned());
+            self.reminder_time_input = time;
+        }
+    }
+
     fn persist_settings(&mut self) {
         let _ = self.storage.save_app_settings(&self.settings);
         self.settings_saved_until = Some(Instant::now() + Duration::from_secs(2));
@@ -630,7 +678,7 @@ impl DashboardApp {
 
     fn handle_reminder_action(&mut self, action: ReminderAction) {
         match action {
-            ReminderAction::Add => {
+            ReminderAction::Add | ReminderAction::Save => {
                 let title = self.reminder_title.trim().to_owned();
                 if title.is_empty() {
                     return;
@@ -647,27 +695,51 @@ impl DashboardApp {
                 ) else {
                     return;
                 };
-                if self
-                    .storage
-                    .add_reminder(
-                        &title,
-                        &schedule.trigger_at.to_rfc3339(),
-                        schedule.repeat_rule.as_deref(),
-                    )
-                    .is_ok()
-                {
+                let trigger = schedule.trigger_at.to_rfc3339();
+                let saved = if let Some(id) = self.editing_reminder {
+                    self.storage
+                        .update_reminder(
+                            id,
+                            &title,
+                            &trigger,
+                            schedule.repeat_rule.as_deref(),
+                            self.reminder_kind,
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some()
+                } else {
+                    self.storage
+                        .add_reminder_with_kind(
+                            &title,
+                            &trigger,
+                            schedule.repeat_rule.as_deref(),
+                            self.reminder_kind,
+                        )
+                        .is_ok()
+                };
+                if saved {
                     self.reminder_title.clear();
+                    self.editing_reminder = None;
                     self.reminders = self.storage.list_reminders().unwrap_or_default();
+                    self.notify_reminders_updated();
                 }
             }
+            ReminderAction::CancelEdit => self.clear_reminder_draft(),
+            ReminderAction::Edit(id) => self.load_reminder_draft(id),
             ReminderAction::Toggle(id) => {
                 if self.storage.toggle_reminder(id).is_ok() {
                     self.reminders = self.storage.list_reminders().unwrap_or_default();
+                    self.notify_reminders_updated();
                 }
             }
             ReminderAction::Delete(id) => {
                 if self.storage.delete_reminder(id).unwrap_or(false) {
                     self.reminders = self.storage.list_reminders().unwrap_or_default();
+                    if self.editing_reminder == Some(id) {
+                        self.clear_reminder_draft();
+                    }
+                    self.notify_reminders_updated();
                 }
             }
         }
@@ -715,6 +787,7 @@ impl DashboardApp {
                     .storage
                     .set_setting(KEY_BREAK_NUDGE_MINS, &mins.to_string());
                 self.settings_saved_until = Some(now + Duration::from_secs(2));
+                self.notify_settings_updated();
             }
             SettingsAction::SetMotionStyle(style) => {
                 self.motion_style = style;
@@ -725,6 +798,16 @@ impl DashboardApp {
                     self.enter.snap_to(self.enter.target());
                 }
                 self.settings_saved_until = Some(now + Duration::from_secs(2));
+                self.notify_settings_updated();
+            }
+            SettingsAction::ToggleIdleRoam(enabled) => {
+                self.settings.idle_roam_enabled = enabled;
+                self.persist_settings();
+            }
+            SettingsAction::TriggerPreview(preview) => {
+                let _ =
+                    send_ipc_message(DEFAULT_PIPE_NAME, &IpcMessage::TriggerPreview { preview });
+                self.settings_saved_until = Some(now + Duration::from_secs(1));
             }
             SettingsAction::ToggleAutostart(enabled) => {
                 if autostart::set_autostart_enabled(enabled).is_ok() {
@@ -1022,8 +1105,15 @@ impl DashboardApp {
                     time_input: &mut self.reminder_time_input,
                     interval_value: &mut self.reminder_interval_value,
                     interval_unit: &mut self.reminder_interval_unit,
+                    kind: &mut self.reminder_kind,
                 };
-                if let Some(action) = show_reminders(ui, &self.reminders, now, draft) {
+                if let Some(action) = show_reminders(
+                    ui,
+                    &self.reminders,
+                    now,
+                    draft,
+                    self.editing_reminder.is_some(),
+                ) {
                     self.handle_reminder_action(action);
                 }
             }
@@ -1207,6 +1297,8 @@ impl App for DashboardApp {
                 IpcMessage::SettingsUpdated
                 | IpcMessage::PomodoroCommand { .. }
                 | IpcMessage::TriggerReaction { .. }
+                | IpcMessage::RemindersUpdated
+                | IpcMessage::TriggerPreview { .. }
                 | IpcMessage::WakePet
                 | IpcMessage::Ping => {}
             }
@@ -1471,5 +1563,90 @@ mod tests {
         assert_eq!(app.notes_mode, NotesMode::List);
         assert!(app.note_title.is_empty());
         assert!(app.note_body.is_empty());
+    }
+
+    #[test]
+    fn reminder_edit_save_updates_kind_and_one_minute_interval() {
+        let storage = Storage::open_in_memory().expect("memory db");
+        let _ = storage.upsert_pet_profile("Nova", 0, 0);
+        let water = storage
+            .list_reminders()
+            .expect("seeded reminders")
+            .into_iter()
+            .find(|r| r.kind == ReminderKind::Water)
+            .expect("default water reminder");
+        let config = StartupConfig {
+            tab: DashboardTab::Reminders,
+            onboarding: false,
+            anchor: None,
+            toggle_pomodoro: false,
+        };
+        let mut app = DashboardApp::new(storage, DashboardTab::Reminders, config);
+
+        // Editing loads title, schedule, repeat, style, and switches to Save.
+        app.handle_reminder_action(ReminderAction::Edit(water.id));
+        assert_eq!(app.editing_reminder, Some(water.id));
+        assert_eq!(app.reminder_title, "Drink water");
+        assert_eq!(app.reminder_kind, ReminderKind::Water);
+        assert_eq!(app.reminder_mode, ReminderMode::Every);
+        assert_eq!(app.reminder_interval_value, "1");
+        assert_eq!(app.reminder_interval_unit, IntervalUnit::Hours);
+
+        // Save changes style, title, and a 1-minute trial interval.
+        app.reminder_title = "Trial sip".to_owned();
+        app.reminder_kind = ReminderKind::Break;
+        app.reminder_interval_value = "1".to_owned();
+        app.reminder_interval_unit = IntervalUnit::Minutes;
+        app.handle_reminder_action(ReminderAction::Save);
+        assert_eq!(app.editing_reminder, None);
+        assert!(app.reminder_title.is_empty());
+        let saved = app
+            .storage
+            .list_reminders()
+            .expect("reminders")
+            .into_iter()
+            .find(|r| r.id == water.id)
+            .expect("updated reminder persists");
+        assert_eq!(saved.title, "Trial sip");
+        assert_eq!(saved.kind, ReminderKind::Break);
+        assert_eq!(saved.repeat_rule.as_deref(), Some("hourly_interval:1"));
+
+        // Cancel clears the edit state without touching SQLite.
+        app.handle_reminder_action(ReminderAction::Edit(water.id));
+        assert_eq!(app.reminder_title, "Trial sip");
+        app.reminder_title = "Not saved".to_owned();
+        app.handle_reminder_action(ReminderAction::CancelEdit);
+        assert_eq!(app.editing_reminder, None);
+        assert!(app.reminder_title.is_empty());
+        let unchanged = app
+            .storage
+            .list_reminders()
+            .expect("reminders")
+            .into_iter()
+            .find(|r| r.id == water.id)
+            .expect("reminder still exists");
+        assert_eq!(unchanged.title, "Trial sip");
+    }
+
+    #[test]
+    fn idle_roam_toggle_persists_to_settings() {
+        let storage = Storage::open_in_memory().expect("memory db");
+        let _ = storage.upsert_pet_profile("Nova", 0, 0);
+        let config = StartupConfig {
+            tab: DashboardTab::Settings,
+            onboarding: false,
+            anchor: None,
+            toggle_pomodoro: false,
+        };
+        let mut app = DashboardApp::new(storage, DashboardTab::Settings, config);
+        assert!(app.settings.idle_roam_enabled);
+        app.handle_settings_action(SettingsAction::ToggleIdleRoam(false));
+        assert!(!app.settings.idle_roam_enabled);
+        assert!(
+            !app.storage
+                .load_app_settings()
+                .expect("settings")
+                .idle_roam_enabled
+        );
     }
 }

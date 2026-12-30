@@ -3,12 +3,17 @@
 pub mod expressions;
 pub mod mascot;
 pub mod pill;
+pub mod text;
+pub mod toast;
 
 use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::hit_test::AlphaHitMask;
 use crate::render::mascot::MascotPose;
 use crate::render::pill::PillState;
+use crate::render::text::TextEngine;
+use crate::render::toast::ToastVisual;
+use crate::toast::ToastAction;
 
 /// Horizontal mascot center in logical pixels within the `240 x 240` canvas.
 pub const MASCOT_ANCHOR_X: f32 = 120.0;
@@ -37,6 +42,8 @@ pub struct OverlayRenderer {
     hit_mask: AlphaHitMask,
     pose: MascotPose,
     pill: PillState,
+    toast: Option<ToastVisual>,
+    text: TextEngine,
 }
 
 impl OverlayRenderer {
@@ -52,6 +59,8 @@ impl OverlayRenderer {
             hit_mask: AlphaHitMask::empty(),
             pose: MascotPose::default(),
             pill: PillState::default(),
+            toast: None,
+            text: TextEngine::load_system(),
         })
     }
 
@@ -110,6 +119,40 @@ impl OverlayRenderer {
         &self.pill
     }
 
+    /// Update the visible reminder toast, marking dirty only when it changed.
+    pub fn set_toast(&mut self, toast: Option<ToastVisual>) -> bool {
+        if self.toast != toast {
+            self.toast = toast;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the logical canvas size derived from the current pixmap + DPI.
+    pub fn canvas_logical_size(&self) -> (f32, f32) {
+        let s = self.scale_factor as f32;
+        (
+            self.pixmap.width() as f32 / s,
+            self.pixmap.height() as f32 / s,
+        )
+    }
+
+    /// Resolve a toast button hit at logical coordinates.
+    pub fn toast_action_at(&self, lx: f64, ly: f64) -> Option<ToastAction> {
+        let toast = self.toast.as_ref()?;
+        toast::hit_action(toast.placement, lx, ly)
+    }
+
+    /// Returns `true` if logical coordinates fall anywhere on the toast card.
+    pub fn toast_contains(&self, lx: f64, ly: f64) -> bool {
+        let Some(toast) = self.toast.as_ref() else {
+            return false;
+        };
+        toast::contains(toast.placement, lx, ly)
+    }
+
     /// Returns the alpha hit-test mask from the most recent render pass.
     pub fn hit_mask(&self) -> &AlphaHitMask {
         &self.hit_mask
@@ -135,6 +178,9 @@ impl OverlayRenderer {
             transform,
         );
         pill::draw_pill(&mut self.pixmap, &self.pill, transform);
+        if let Some(toast) = self.toast.as_ref() {
+            toast::draw_toast(&mut self.pixmap, toast, &self.text, s, transform);
+        }
 
         self.hit_mask = AlphaHitMask::from_pixmap(&self.pixmap);
         blit_pixmap_to_buffer(&self.pixmap, surface_buffer);

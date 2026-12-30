@@ -47,12 +47,16 @@ src/
     │       ├── visibility.rs               # VisibilityState (manual hide, fullscreen suppression, summon override)
     │       ├── drag.rs                     # Click/double-click/drag controller & 24px edge snap
     │       ├── hit_test.rs                 # AlphaHitMask (forgiving padding), mini-pill hit & local logical cursor
-    │       ├── pet.rs                      # PetStateMachine (13 moods, blink, micro-anims, priority)
+    │       ├── pet.rs                      # PetStateMachine (moods, blink, 8 micro-actions, reactions, priority)
+    │       ├── toast.rs                    # ToastState queue (25 s dwell, hover pause, +5 min snooze, +N badge)
+    │       ├── roam.rs                     # RoamState autonomous Desktop Glide (30-60 min, 7.8 s lap, guards/cancel)
     │       ├── tray.rs                     # Procedural 32x32 RGBA tray icon & menu actions
     │       └── render/
-    │           ├── mod.rs                  # OverlayRenderer (dirty-flag pixmap -> softbuffer, mascot + pill)
+    │           ├── mod.rs                  # OverlayRenderer (dirty-flag pixmap -> softbuffer, mascot + pill + toast)
     │           ├── mascot.rs               # Hexagon body, visor, spark antennae & MascotPose
-    │           ├── expressions.rs          # Eye/mouth morphs, brows & contextual props
+    │           ├── expressions.rs          # Eye/mouth morphs, brows, contextual props, micro-action overlays
+    │           ├── text.rs                 # TextEngine using pure-CPU ab_glyph with Segoe UI from %WINDIR%\Fonts
+    │           ├── toast.rs                # Toast pill geometry, hit rects & tiny-skia card/buttons/sparkle
     │           └── pill.rs                 # Live Focus mini-pill (ring gauge + 7-segment MM:SS) + pill hit rect
     │
     └── dexlet-ui/
@@ -69,9 +73,9 @@ src/
                 ├── focus.rs                # Focus Timer (ring gauge, CTA, filtered recent sessions)
                 ├── tasks.rs                # To-Dos (input, filters, checkboxes, icon buttons)
                 ├── notes.rs                # Notes (List <-> Editor, relative times, snippets, cpui textarea, word count)
-                ├── reminders.rs            # Reminders (In | At time | Every composer, live preview, 12h labels, switches)
+                ├── reminders.rs            # Reminders (In | At time | Every composer, style selector, edit/save, live preview, 12h labels, switches)
                 ├── stats.rs                # Screen Time (range toggle, ring gauge, tiles, slim bars)
-                └── settings.rs             # Pet identity, switches, segmented presets, autostart
+                └── settings.rs             # Pet identity, switches, segmented presets, idle roaming, previews, autostart
 ```
 
 ---
@@ -80,7 +84,7 @@ src/
 
 ### 2.1 SQLite DDL (`src/crates/dexlet-core/src/db/schema.sql`)
 
-Pragmas (`busy_timeout = 3000`, `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`) are applied outside the migration transaction on every open; DDL runs inside a transaction when `PRAGMA user_version < 1`.
+Pragmas (`busy_timeout = 3000`, `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`) are applied outside the migration transaction on every open; DDL runs inside a transaction when `PRAGMA user_version < 1`. `SCHEMA_VERSION = 2` adds `reminders.kind` via `PRAGMA table_info` + `ALTER TABLE` when missing, then seeds the default Water/Break reminders once (`default_reminders_seeded = 1`).
 
 Tables:
 * `pet_profile` (`id = 1` CHECK, `name`, `anchor_x`, `anchor_y`, `created_at`) — onboarding is complete when row `id = 1` exists.
@@ -89,7 +93,7 @@ Tables:
 * `pomodoro_sessions` (`id`, `phase`, `planned_secs`, `actual_secs`, `completed`, `started_at`, `ended_at`)
 * `todos` (`id`, `title`, `completed`, `sort_order`, `created_at`, `completed_at`)
 * `notes` (`id`, `title`, `content`, `updated_at`)
-* `reminders` (`id`, `title`, `trigger_at`, `repeat_rule`, `enabled`, `last_fired_at`)
+* `reminders` (`id`, `title`, `trigger_at`, `repeat_rule`, `enabled`, `last_fired_at`, `kind` `general|water|break`)
 
 ### 2.2 Storage Methods (`src/crates/dexlet-core/src/db/mod.rs`)
 * Openers: `Storage::open`, `Storage::open_in_memory`, `Storage::default_db_path`, `Storage::open_default`, `migrate`.
@@ -99,7 +103,7 @@ Tables:
 * Pomodoro: `insert_pomodoro_session`, `complete_pomodoro_session`, `recent_pomodoro_sessions`.
 * To-Dos: `list_todos`, `add_todo`, `toggle_todo`, `delete_todo`, `reorder_todos`.
 * Notes: `get_or_create_default_note`, `list_notes`, `create_note`, `rename_note`, `save_note`, `delete_note`.
-* Reminders: `list_reminders`, `add_reminder`, `toggle_reminder`, `delete_reminder`, `mark_reminder_fired`.
+* Reminders: `list_reminders`, `add_reminder` (General), `add_reminder_with_kind`, `update_reminder(id, title, trigger_at, repeat_rule, kind)` (clears `last_fired_at`), `toggle_reminder`, `delete_reminder`, `mark_reminder_fired`, `seed_default_reminders`.
 
 ---
 
@@ -125,8 +129,8 @@ Tables:
 * Monotonic `std::time::Instant` countdown with `start_focus`, `pause`, `resume`, `reset`, `skip_phase`, `tick`, `tick_at`, plus `phase()`, `remaining()`, `is_running()`, `progress()`, `completed_focus_blocks()`. Every 4th completed focus block triggers `LongBreak`.
 
 ### 3.4 Reminder Scheduler (`dexlet-core::reminders`)
-* `evaluate_due(now, storage)` handles one-time (`None`), `daily`, `weekdays`, and `hourly_interval:<mins>` (including `60` and `120` minute intervals; after firing, the next trigger is `now + mins`).
-* `should_trigger_break_nudge(continuous_active_secs, settings)` evaluates continuous active work streaks.
+* `evaluate_due(now, storage)` handles one-time (`None`), `daily`, `weekdays`, and `hourly_interval:<mins>` (including `1`, `60`, and `120` minute intervals; after firing, the next trigger is `now + mins`).
+* `should_trigger_break_nudge(continuous_active_secs, settings)` evaluates continuous active work streaks; `should_trigger_break_nudge_mins(continuous_active_secs, interval_mins)` is the explicit interval form. The overlay fires the legacy nudge only when no enabled `Break` reminder exists and `break_nudge_mins > 0`; enabling a Break reminder retires the nudge and resets the streak.
 
 ---
 
@@ -146,6 +150,8 @@ pub enum IpcMessage {
     ClosePopover,
     OpenOnboarding { dx: f32, dy: f32, work_w: f32, work_h: f32 },
     SettingsUpdated,
+    RemindersUpdated,
+    TriggerPreview { preview: PreviewKind }, // Water | Break | Glide
     TogglePomodoro,
     PomodoroCommand { command: PomodoroCommand }, // Start | Pause | Resume | Skip | Reset | Toggle
     PomodoroSync { phase: PomodoroPhase, remaining_secs: u64, is_running: bool, completed_blocks: u32 },
@@ -156,14 +162,16 @@ pub enum IpcMessage {
 ```
 
 Ownership of each pipe:
-* Overlay (`DEFAULT_PIPE_NAME`) receives `TriggerReaction`, `PomodoroCommand`, `SettingsUpdated`, `ClosePopover`, `WakePet`, `Ping`, and legacy `FocusTab`. It sends `PomodoroSync` to `UI_PIPE_NAME` (immediately after opening/a command, then at most twice a second while open and changed) and `HotkeyStatus { preset, registered }` when the popover opens and whenever the shortcut changes.
-* Popover (`UI_PIPE_NAME`) receives `OpenPopover`, `OpenOnboarding`, `ClosePopover`, `FocusTab`, `PomodoroSync`, `TogglePomodoro`, `HotkeyStatus`. It sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, and `ClosePopover` to `DEFAULT_PIPE_NAME`.
+* Overlay (`DEFAULT_PIPE_NAME`) receives `TriggerReaction`, `PomodoroCommand`, `SettingsUpdated`, `RemindersUpdated`, `TriggerPreview`, `ClosePopover`, `WakePet`, `Ping`, and legacy `FocusTab`; `RemindersUpdated` reloads reminders live from SQLite. It sends `PomodoroSync` to `UI_PIPE_NAME` (immediately after opening/a command, then at most twice a second while open and changed) and `HotkeyStatus { preset, registered }` when the popover opens and whenever the shortcut changes.
+* Popover (`UI_PIPE_NAME`) receives `OpenPopover`, `OpenOnboarding`, `ClosePopover`, `FocusTab`, `PomodoroSync`, `TogglePomodoro`, `HotkeyStatus`. It sends `PomodoroCommand`, `TriggerReaction`, `SettingsUpdated`, `RemindersUpdated`, `TriggerPreview`, and `ClosePopover` to `DEFAULT_PIPE_NAME`.
 
 ---
 
 ## 5. Overlay Rendering, Hit-Testing & Popover Anchoring (`dexlet-overlay`)
 
-* **Logical Canvas:** `240 × 240` logical px scaled by `window.scale_factor()`.
+* **Logical Canvas:** `240 × 240` logical px scaled by `window.scale_factor()`. While a reminder toast is visible, the window grows to `240 × 280` via `request_inner_size`, keeping the outer top-left and the mascot anchor fixed; it shrinks back when the toast closes.
+* **Reminder Toast (`toast.rs`, `render/toast.rs`, `render/text.rs`):** `ToastState` holds one active item plus a FIFO queue and in-memory snoozes (`+5 min`). Dwell is `25 s`, paused while hovered or while the overlay is hidden/fullscreen-suppressed. `TextEngine` loads `%WINDIR%\Fonts\segoeui.ttf` / `segoeuib.ttf` through pure-CPU `ab_glyph` (graceful no-op if missing) so titles render as crisp anti-aliased mixed-case text. Card is `236 × 56` at `x = 2`, `y = 80` (above) or `y = 222` (below); `window::toast_placement` flips it below near the top of `rcWork`. Hit testing uses the active canvas size plus `toast_contains`; `Done`, `+5m`, and `×` consume the first click at 100/125/150 % DPI, and all other toast pixels stay click-through.
+* **Idle Micro-Actions & Desktop Glide:** `PetStateMachine` schedules bounded micro-actions every `25–55 s` while awake/idle. `RoamState` schedules a lap every `1800–3600 s`; `lap_frame` is clamped to `rcWork`, guards live in `RoamGuards`, and cancellation (`RoamCancel::{SnapHome, GlideHome}`) returns to the saved anchor over `200 ms` without writing SQLite. The overlay snaps home on click, popover open, hide, focus, fullscreen, or sleep, and clears the roam trip before any anchor save.
 * **Mascot Anchor:** `(120.0, 188.0)`, body footprint `56 × 52` logical px.
 * **Live Focus Mini-Pill (`render/pill.rs`):** Capsule at `x = 62`, `y = 80`, `w = 116`, `h = 40` logical px, drawn when the Focus timer is running, the popover is closed, and onboarding is done. Ring gauge centered at `(PILL_X + 35.5, 100)`, radius `11`, stroke `3`, start angle `-π/2`; seven-segment `MM:SS` starts at `x = PILL_X + 54.5` with 5.6 × 9.6 px digits and 2.4 px gaps. Mint on focus, ice-mint/mist on breaks. `PillState` carries `visible`, `progress`, `remaining_secs`, `is_break`.
 * **Multi-Monitor Work Areas (`window.rs`):** `enumerate_work_areas()` uses `EnumDisplayMonitors` + `GetMonitorInfoW` (`rcWork` in physical px); `work_area_for_point(point)` selects the monitor containing the point and falls back to primary. `popover_placement(pet_rect, work_area)` returns `(dx, dy)` logical offsets from the work-area origin: horizontally centred over the pet and clamped with an `8 px` margin; vertically above the pet with a `10 px` gap when it fits, else below with the same gap, else clamped.
@@ -192,7 +200,8 @@ Ownership of each pipe:
 * **Notes Autosave:** `NOTE_AUTOSAVE_DEBOUNCE = 500 ms`; synchronous `flush_note` on note open/switch, back-to-list, tab switch, collapse, `close_requested`, and `Drop`. `delete_note_and_select` falls back to the first remaining note or clears the selection and returns to List when the last note is deleted. On exit the popover sends `ClosePopover` to `DEFAULT_PIPE_NAME` so the overlay clears its open-tab state.
 * **Live Settings:** saves through `Storage::save_app_settings`, flashes `Saved`, and sends `SettingsUpdated` to the overlay, which reloads settings, re-registers the hotkey, updates the tray label, pushes `HotkeyStatus`, and re-syncs the timer. `motion_style` is persisted under `settings.motion_style` (`spring` | `calm`) and the shortcut under `settings.toggle_hotkey`.
 * **To-Do Reaction Hook:** Checking an incomplete task complete persists to SQLite and sends `IpcMessage::TriggerReaction { reaction: PetReaction::TaskComplete }` to `DEFAULT_PIPE_NAME`.
-* **Reminders:** 3-mode composer (`ReminderMode::{In, AtTime, Every}`) resolved by pure `build_reminder_schedule`. `parse_clock_time` accepts `13:00`, `09:30`, `1:00 PM`, `1:30pm`, `9:05 am`; `next_clock_trigger` rolls past times to tomorrow; `parse_interval_minutes` validates `1–1440` minutes via `min`/`hr`; `interval_repeat_rule` writes `hourly_interval:<mins>` (e.g. `hourly_interval:60`, `hourly_interval:120`). Trigger labels use 12-hour local time (`Today · 1:00 PM`, `Tomorrow · 9:30 AM`, `Dec 20 · 9:15 PM`, `Jan 4, 2027 · 8:05 AM`) and rows show humanized repeat badges (`Every 1 hr`, `Daily`, `Weekdays`, `Once`).
+* **Reminders:** 3-mode composer (`ReminderMode::{In, AtTime, Every}`) resolved by pure `build_reminder_schedule`. `parse_clock_time` accepts `13:00`, `09:30`, `1:00 PM`, `1:30pm`, `9:05 am`; `next_clock_trigger` rolls past times to tomorrow; `parse_interval_minutes` validates `1–1440` minutes via `min`/`hr`; `interval_repeat_rule` writes `hourly_interval:<mins>` (e.g. `hourly_interval:1`, `hourly_interval:60`, `hourly_interval:120`); presets include `1m`. A `Style` segmented selector sets `ReminderKind` (`General` / `Water` / `Break`). Rows show a kind icon (bell / droplet / coffee), title, 12-hour local trigger label (`Today · 1:00 PM`, `Tomorrow · 9:30 AM`, `Dec 20 · 9:15 PM`, `Jan 4, 2027 · 8:05 AM`), humanized repeat badge (`Every 1 hr`, `Daily`, `Weekdays`, `Once`), ON/OFF switch, edit pencil, and delete. Edit loads the reminder back into the composer (`Save reminder` / `Cancel`); `repeat_index_for_rule` and `interval_fields_for_minutes` invert stored rules. Add/save/toggle/delete send `RemindersUpdated` to the overlay.
+* **Settings Extras:** `Idle roaming` switch persists `idle_roam_enabled` (disabled with `Paused in Calm mode` when `Motion: Calm`). The `Preview` row sends `TriggerPreview { preview }` for `Water`, `Break`, and `Glide`; the overlay's Glide preview bypasses popover/Focus/enabled guards but still respects Calm, hidden, and fullscreen suppression.
 
 ---
 

@@ -103,12 +103,24 @@ impl ReminderScheduler {
         continuous_active_secs: u64,
         settings: &AppSettings,
     ) -> bool {
-        if continuous_active_secs == 0 {
+        let interval_mins = (settings.pomodoro_focus_secs / 60).max(1);
+        self.should_trigger_break_nudge_mins(continuous_active_secs, interval_mins)
+    }
+
+    /// Continuous-work nudge with an explicit interval in minutes. Used by the
+    /// overlay only when no enabled `break` reminder exists (the default
+    /// "Take a break" reminder supersedes this legacy nudge).
+    pub fn should_trigger_break_nudge_mins(
+        &mut self,
+        continuous_active_secs: u64,
+        interval_mins: u64,
+    ) -> bool {
+        if continuous_active_secs == 0 || interval_mins == 0 {
             self.last_break_nudge_at_secs = None;
             return false;
         }
 
-        let interval = settings.pomodoro_focus_secs.max(60);
+        let interval = interval_mins.saturating_mul(60).max(60);
         if continuous_active_secs < interval {
             return false;
         }
@@ -302,6 +314,32 @@ mod tests {
             .evaluate_due(start + ChronoDuration::minutes(120), &storage)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn one_minute_interval_fires_after_sixty_seconds_and_advances() {
+        let storage = Storage::open_in_memory().unwrap();
+        let scheduler = ReminderScheduler::new();
+        let start = dt(2026, 12, 18, 9, 0);
+        let trial = storage
+            .add_reminder(
+                "Trial 1m",
+                &(start + ChronoDuration::minutes(1)).to_rfc3339(),
+                Some("hourly_interval:1"),
+            )
+            .unwrap();
+
+        assert!(scheduler.evaluate_due(start, &storage).unwrap().is_empty());
+        let fired = scheduler
+            .evaluate_due(start + ChronoDuration::minutes(1), &storage)
+            .unwrap();
+        assert!(fired.iter().any(|r| r.id == trial.id));
+        let all = storage.list_reminders().unwrap();
+        let next = all.iter().find(|r| r.id == trial.id).unwrap();
+        let next_at = DateTime::parse_from_rfc3339(&next.trigger_at)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(next_at, start + ChronoDuration::minutes(2));
     }
 
     #[test]
