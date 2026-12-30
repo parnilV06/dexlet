@@ -1,0 +1,399 @@
+@import "tailwindcss";
+
+:root {
+  --bg-abyss: #040d15;
+  --bg-deep: #061826;
+  --surface-glass: rgba(10, 22, 34, 0.88);
+  --surface-glass-strong: rgba(8, 19, 30, 0.94);
+  --surface-inner: rgba(255, 255, 255, 0.04);
+  --border-hairline: rgba(203, 239, 235, 0.1);
+  --border-hairline-strong: rgba(203, 239, 235, 0.22);
+  --aurora: #2aeab9;
+  --aurora-dim: rgba(42, 234, 185, 0.14);
+  --ice: #cbefeb;
+  --text-primary: #e9f5f2;
+  --text-muted: #8ea3b0;
+  --slate: #173247;
+}
+
+@theme inline {
+  --font-sans: var(--font-plus-jakarta), "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-abyss);
+  color: var(--text-primary);
+  font-family: var(--font-plus-jakarta), "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-code {
+  font-family: var(--font-jetbrains-mono), "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle tactile SVG noise overlay */
+.grain-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* Ambient deep page pools */
+.ambient-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(60% 52% at 50% 38%, rgba(6, 24, 38, 0.92) 0%, rgba(4, 13, 21, 1) 76%),
+    radial-gradient(46% 42% at 50% 74%, rgba(42, 234, 185, 0.08) 0%, transparent 72%),
+    linear-gradient(180deg, #040d15 0%, #061826 48%, #040d15 100%);
+}
+
+/* Docs subtle top glow */
+.docs-ambient-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(60% 36% at 50% 0%, rgba(42, 234, 185, 0.06) 0%, rgba(6, 24, 38, 0.5) 45%, rgba(4, 13, 21, 1) 82%),
+    linear-gradient(180deg, #05111b 0%, #040d15 40%, #040d15 100%);
+}
+
+/* Sticky 2-beat hero text fade mask so the giant 3D mascot overlaps lower center cleanly */
+.hero-wordmark {
+  font-size: clamp(3.6rem, 13.5vw, 12rem);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 0.92;
+  color: #e9f5f2;
+  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0.25) 100%);
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 52%, rgba(0, 0, 0, 0.25) 100%);
+}
+
+.hero-beat {
+  will-change: transform, opacity;
+  transform-origin: center center;
+}
+
+/* Rolling Aurora Mint horizon fog for Hero & CTA */
+.fog-layer {
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  bottom: 0;
+  height: 40%;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.fog-blob {
+  position: absolute;
+  bottom: -38%;
+  border-radius: 50%;
+  filter: blur(56px);
+  animation: fogDrift 18s ease-in-out infinite alternate;
+}
+
+.fog-blob.b1 {
+  width: 58vw;
+  height: 36vw;
+  max-height: 340px;
+  left: 36%;
+  background: radial-gradient(circle, rgba(42, 234, 185, 0.22) 0%, rgba(15, 107, 91, 0.14) 45%, transparent 75%);
+}
+
+.fog-blob.b2 {
+  width: 48vw;
+  height: 30vw;
+  max-height: 280px;
+  left: 8%;
+  background: radial-gradient(circle, rgba(15, 107, 91, 0.22) 0%, rgba(6, 24, 38, 0.08) 55%, transparent 78%);
+  animation-duration: 24s;
+  animation-delay: -6s;
+}
+
+.fog-blob.b3 {
+  width: 42vw;
+  height: 26vw;
+  max-height: 240px;
+  right: 2%;
+  background: radial-gradient(circle, rgba(42, 234, 185, 0.15) 0%, transparent 72%);
+  animation-duration: 21s;
+  animation-delay: -11s;
+}
+
+@keyframes fogDrift {
+  0% {
+    transform: translate3d(-2%, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(3%, -6%, 0) scale(1.06);
+  }
+}
+
+/* Core Glass Card */
+.glass-card {
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  border-radius: 20px;
+}
+
+.glass-pill {
+  background: rgba(8, 22, 34, 0.78);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+  border-radius: 999px;
+}
+
+.btn-primary {
+  background: var(--aurora);
+  color: #04111b;
+  font-weight: 600;
+  border-radius: 999px;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, filter 0.2s ease;
+  box-shadow: 0 8px 24px rgba(42, 234, 185, 0.22);
+  cursor: pointer;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 12px 28px rgba(42, 234, 185, 0.32);
+}
+
+.btn-primary:active {
+  transform: scale(0.97);
+}
+
+.btn-ghost {
+  background: rgba(203, 239, 235, 0.05);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  cursor: pointer;
+}
+
+.btn-ghost:hover {
+  background: rgba(203, 239, 235, 0.1);
+  border-color: var(--border-hairline-strong);
+  transform: translateY(-1px);
+}
+
+/* Keyboard focus visibility */
+:focus-visible {
+  outline: 2px solid rgba(42, 234, 185, 0.72);
+  outline-offset: 2px;
+}
+
+/* Segmented toggle track */
+.seg-track {
+  background: rgba(4, 14, 23, 0.6);
+  border: 1px solid rgba(203, 239, 235, 0.08);
+  border-radius: 999px;
+  padding: 3px;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.seg-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 999px;
+  color: var(--text-muted);
+  transition: background 0.2s ease, color 0.2s ease;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.seg-btn.active {
+  background: rgba(23, 50, 71, 0.9);
+  color: var(--ice);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+/* Floating companion overlays (mini-pill & reminder toast) */
+.mascot-attachment {
+  position: fixed;
+  z-index: 25;
+  pointer-events: auto;
+  transform: translate(-50%, -100%);
+  transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0;
+  visibility: hidden;
+}
+
+.mascot-attachment.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Subtle floating status badge near mascot */
+.mascot-status-badge {
+  position: fixed;
+  z-index: 26;
+  pointer-events: none;
+  transform: translate(-50%, 0);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.mascot-status-badge.visible {
+  opacity: 1;
+}
+
+/* Progress dots (right rail) */
+.rail-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(203, 239, 235, 0.22);
+  transition: transform 0.22s ease, background 0.22s ease, height 0.22s ease;
+  position: relative;
+}
+
+.rail-dot.active {
+  height: 20px;
+  background: var(--aurora);
+  box-shadow: 0 0 10px rgba(42, 234, 185, 0.45);
+}
+
+.rail-item:hover .rail-tooltip,
+.rail-item:focus-visible .rail-tooltip {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.rail-tooltip {
+  opacity: 0;
+  transform: translateX(6px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  pointer-events: none;
+}
+
+/* Custom subtle scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #040e17;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(203, 239, 235, 0.14);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(42, 234, 185, 0.35);
+}
+
+/* Gentle scroll cue bounce */
+@keyframes cueFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translateY(5px);
+    opacity: 1;
+  }
+}
+.scroll-cue {
+  animation: cueFloat 2.2s ease-in-out infinite;
+}
+
+/* Syntax tint tokens for docs code blocks */
+.tok-cmd {
+  color: #2aeab9;
+}
+.tok-flag {
+  color: #cbefeb;
+}
+.tok-str {
+  color: #9de8d4;
+}
+.tok-com {
+  color: #617988;
+}
+.tok-key {
+  color: #7dd3c8;
+}
+.tok-kw {
+  color: #6ae6c8;
+}
+.tok-num {
+  color: #f3c892;
+}
+
+/* Calm mode kills ambient CSS animations */
+body.calm-motion .fog-blob,
+body.calm-motion .scroll-cue {
+  animation: none !important;
+}
+
+body.calm-motion {
+  scroll-behavior: auto;
+}
+
+/* Anchor slots reserve clean empty space for the floating 3D mascot */
+.mascot-slot {
+  min-height: 220px;
+}
+@media (min-width: 1024px) {
+  .mascot-slot {
+    min-height: 300px;
+  }
+}
+
+/* Keyboard keycap styling */
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  padding: 0.12rem 0.45rem;
+  font-family: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: #cbefeb;
+  background: rgba(23, 50, 71, 0.7);
+  border: 1px solid rgba(203, 239, 235, 0.18);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+}
