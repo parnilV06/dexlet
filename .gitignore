@@ -26,3 +26,5 @@ website/tsconfig.tsbuildinfo
 # Environment / secrets
 .env
 .env.*
+
+/launch-video
