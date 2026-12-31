@@ -28,3 +28,4 @@ website/tsconfig.tsbuildinfo
 .env.*
 
 /launch-video
+/assets/store-assets
